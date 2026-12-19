@@ -2,29 +2,72 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "PluginProcessor.h"
 
-class X4Editor : public juce::AudioProcessorEditor
+struct X4LookAndFeel : public juce::LookAndFeel_V4
+{
+    X4LookAndFeel();
+    static inline const juce::Colour accent { 0xffff6a13 };
+    static inline const juce::Colour card   { 0xff1f2328 };
+    static inline const juce::Colour bg     { 0xff15171a };
+};
+
+class MemMeter : public juce::Component
+{
+public:
+    void set (double usedMB, double budgetMB) { used = usedMB; budget = budgetMB; repaint(); }
+    void paint (juce::Graphics&) override;
+private:
+    double used = 0, budget = 1;
+};
+
+class TrackStrip : public juce::Component
+{
+public:
+    TrackStrip (X4Processor&, int trackIndex);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void refresh();
+
+private:
+    X4Processor& proc;
+    const int t;
+
+    juce::Label title;
+    juce::ToggleButton longBtn { "LONG" }, loopBtn { "Loop" }, muteBtn { "Mute" };
+    juce::TextButton scene[kScenes], loadBtn { "Load" }, clearBtn { "Clear" }, playBtn { "PLAY" };
+    juce::ComboBox stretchBox, barsBox;
+    juce::Slider pitch, vol;
+    juce::Label pitchLabel, volLabel;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::Colour defaultBtn;
+    float prog = 0.0f;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrackStrip)
+};
+
+class X4Editor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
     explicit X4Editor (X4Processor&);
-    ~X4Editor() override = default;
+    ~X4Editor() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
+    void timerCallback() override;
+
     X4Processor& proc;
+    X4LookAndFeel laf;
 
-    juce::TextButton loadBtn { "Load sample" }, trigBtn { "TRIGGER" }, stopBtn { "Stop" };
-    juce::ToggleButton loopBtn { "Loop" };
-    juce::Slider gain;
-    juce::Label gainLabel, nameLabel;
-    std::unique_ptr<juce::FileChooser> chooser;
+    juce::TextButton transportBtn { "PLAY" };
+    juce::Slider bpm, master;
+    juce::Label bpmLabel, masterLabel, cpuLabel, statusLabel;
+    MemMeter mem;
+    std::unique_ptr<TrackStrip> strips[kTracks];
+    int beat = -1;
 
-    // Attachments must be declared after the widgets they control.
     using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
-    using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
-    std::unique_ptr<SliderAtt> gainAtt;
-    std::unique_ptr<ButtonAtt> loopAtt;
+    std::unique_ptr<SliderAtt> bpmAtt, masterAtt;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (X4Editor)
 };
