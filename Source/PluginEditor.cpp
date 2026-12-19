@@ -203,9 +203,6 @@ void TrackStrip::refresh()
 X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p)
 {
     setLookAndFeel (&laf);
-    setResizable (true, true);
-    setResizeLimits (860, 620, 1600, 1000);
-    setSize (1060, 700);
 
     addAndMakeVisible (transportBtn);
     addAndMakeVisible (bpm);
@@ -238,6 +235,11 @@ X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p)
     transportBtn.setClickingTogglesState (false);
     transportBtn.onClick = [this] { proc.setRunning (! proc.isRunning()); };
 
+    // Size last: this triggers resized(), which needs every child to exist.
+    setResizable (true, true);
+    setResizeLimits (860, 620, 1600, 1000);
+    setSize (1060, 700);
+
     startTimerHz (30);
 }
 
@@ -267,6 +269,8 @@ void X4Editor::paint (juce::Graphics& g)
 
 void X4Editor::resized()
 {
+    if (strips[kTracks - 1] == nullptr)
+        return;
     auto r = getLocalBounds().reduced (10, 8);
     r.removeFromTop (4);
 
