@@ -42,11 +42,10 @@ X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p)
                                   const auto f = fc.getResult();
                                   if (safe == nullptr || f == juce::File())
                                       return;
-                                  if (safe->proc.loadSample (f))
-                                      safe->nameLabel.setText (f.getFileName(), juce::dontSendNotification);
-                                  else
-                                      safe->nameLabel.setText ("Could not load that file",
-                                                               juce::dontSendNotification);
+                                  const auto result = safe->proc.loadSample (f);
+                                  safe->nameLabel.setText (result.wasOk() ? f.getFileName()
+                                                                          : result.getErrorMessage(),
+                                                           juce::dontSendNotification);
                               });
     };
 }

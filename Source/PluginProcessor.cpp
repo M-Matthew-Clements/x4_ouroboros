@@ -30,23 +30,31 @@ bool X4Processor::isBusesLayoutSupported (const BusesLayout& layouts) const
     return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
 }
 
-bool X4Processor::loadSample (const juce::File& file)
+juce::Result X4Processor::loadSample (const juce::File& file)
 {
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
     if (reader == nullptr)
-        return false;
+        return juce::Result::fail ("Unsupported file (use WAV, AIFF or FLAC)");
 
-    // Scaffold limit: 5 minutes, to keep memory sane on a small machine.
-    if (reader->lengthInSamples > (juce::int64) (reader->sampleRate * 300.0))
-        return false;
+    // Memory-based limit rather than a time limit. Samples are held in RAM as
+    // 32-bit float, mono files as one channel. 400 MB is roughly 17 min of
+    // 44.1k stereo, or 35 min of 44.1k mono.
+    const int numCh = reader->numChannels == 1 ? 1 : 2;
+    const juce::int64 bytes = reader->lengthInSamples * numCh * (juce::int64) sizeof (float);
+    constexpr juce::int64 maxBytes = 400LL * 1024 * 1024;
+    if (bytes > maxBytes)
+    {
+        const double mins = (double) reader->lengthInSamples / reader->sampleRate / 60.0;
+        return juce::Result::fail ("Too large for memory (" + juce::String (mins, 1)
+                                   + " min at this quality)");
+    }
 
     const int n = (int) reader->lengthInSamples;
-    juce::AudioBuffer<float> tmp (2, n);
-    reader->read (&tmp, 0, n, 0, true, true);
-    if (reader->numChannels == 1)
-        tmp.copyFrom (1, 0, tmp, 0, 0, n);
+    juce::AudioBuffer<float> tmp (numCh, n);
+    if (! reader->read (&tmp, 0, n, 0, true, true))
+        return juce::Result::fail ("Could not read the file");
 
     {
         const juce::ScopedLock sl (lock);
@@ -58,7 +66,7 @@ bool X4Processor::loadSample (const juce::File& file)
     }
 
     apvts.state.setProperty ("samplePath", file.getFullPathName(), nullptr);
-    return true;
+    return juce::Result::ok();
 }
 
 juce::String X4Processor::getSampleName() const
@@ -149,7 +157,7 @@ void X4Processor::setStateInformation (const void* data, int sizeInBytes)
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
             const juce::File f (apvts.state.getProperty ("samplePath").toString());
             if (f.existsAsFile())
-                loadSample (f);
+                (void) loadSample (f);
         }
 }
 

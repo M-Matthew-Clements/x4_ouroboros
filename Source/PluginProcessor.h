@@ -35,7 +35,7 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     // Message-thread calls
-    bool loadSample (const juce::File& file);
+    juce::Result loadSample (const juce::File& file);
     juce::String getSampleName() const;
 
     // Any-thread calls
