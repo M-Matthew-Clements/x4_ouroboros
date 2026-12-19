@@ -9,7 +9,10 @@ FetchContent_Declare(JUCE
   GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
   GIT_TAG 8.0.4
   GIT_SHALLOW TRUE)
-FetchContent_MakeAvailable(JUCE)
+FetchContent_Declare(signalsmith-stretch
+  GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
+  GIT_TAG 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da)
+FetchContent_MakeAvailable(JUCE signalsmith-stretch)
 
 juce_add_plugin(x4_ouroboros
   COMPANY_NAME "MClements"
@@ -37,6 +40,7 @@ target_link_libraries(x4_ouroboros
     juce::juce_audio_utils
     juce::juce_audio_formats
     juce::juce_gui_basics
+    signalsmith-stretch
   PUBLIC
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags)
