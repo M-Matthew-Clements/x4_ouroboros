@@ -17,8 +17,12 @@ struct SampleData
 {
     juce::AudioBuffer<float> buf;
     double rate = 44100.0;
+    std::vector<float> peaks;              // min/max pairs for the waveform display
     juce::int64 bytes() const { return (juce::int64) buf.getNumChannels() * buf.getNumSamples() * (juce::int64) sizeof (float); }
 };
+
+struct Env { int stage = 0; float level = 0.0f, relDec = 0.0f; };   // 0 idle, 1 attack, 2 decay, 3 sustain, 4 release
+struct EnvP { float atkInc = 1.0f, decDec = 0.0f, sus = 1.0f; };
 
 struct Scene
 {
@@ -29,6 +33,16 @@ struct Scene
     std::atomic<int> stretch { TimeStretch };
     std::atomic<int> bars { 4 };
     std::atomic<float> pitch { 0.0f };     // semitones
+
+    // stage 3
+    std::atomic<int> mode { 0 };           // 0 = loop / one-shot, 1 = steps
+    std::atomic<float> start { 0.0f }, end { 1.0f };      // region, fraction of the sample
+    std::atomic<int> slices { 1 }, ratioIdx { 2 };
+    std::atomic<bool> sync { true };
+    std::atomic<unsigned> stepMask { 0x1111u };            // 16 steps, bit n = step n
+    std::atomic<float> atk { 0.0f }, dec { 0.3f }, sus { 1.0f }, rel { 0.05f };
+    std::atomic<int> ftype { 0 };          // 0 low-pass, 1 high-pass, 2 band-pass
+    std::atomic<float> cut { 1.0f }, res { 0.7f }, fenv { 0.0f }, fdec { 0.3f };
 };
 
 struct Track
@@ -41,6 +55,7 @@ struct Track
     std::atomic<int> cur { 0 }, pend { -1 };
     std::atomic<int> forceMode { 0 };      // 0 = scene setting, 1 = hit (one-shot), 2 = loop (set by pads)
     std::atomic<float> fadeTarget { 1.0f };
+    std::atomic<int> stepIndex { -1 };     // current step (steps mode), for the UI
 };
 
 class X4Processor : public juce::AudioProcessor
@@ -129,15 +144,59 @@ private:
     static constexpr int kChunk = 256;
     static constexpr int kMaxIn = kChunk * 4 + 16;
 
+
+    // Zero-delay-feedback (TPT) state-variable filter: stays stable while the cutoff is modulated.
+    struct Svf
+    {
+        float ic1[2] = { 0, 0 }, ic2[2] = { 0, 0 };
+        float a1 = 0, a2 = 0, a3 = 0, k = 1;
+        void reset() { ic1[0] = ic1[1] = ic2[0] = ic2[1] = 0.0f; }
+        void setup (float fc, float q, double sr)
+        {
+            const float g = std::tan (juce::MathConstants<float>::pi * juce::jmin (fc, (float) (0.45 * sr)) / (float) sr);
+            k = 1.0f / q;
+            a1 = 1.0f / (1.0f + g * (g + k));
+            a2 = g * a1;
+            a3 = g * a2;
+        }
+        inline float process (int ch, float x, int type)
+        {
+            const float v3 = x - ic2[ch];
+            const float v1 = a1 * ic1[ch] + a2 * v3;
+            const float v2 = ic2[ch] + a2 * ic1[ch] + a3 * v3;
+            ic1[ch] = 2.0f * v1 - ic1[ch];
+            ic2[ch] = 2.0f * v2 - ic2[ch];
+            return type == 0 ? v2 : type == 1 ? x - k * v1 - v2 : k * v1;
+        }
+    };
+
+    // A triggered slice of a sample (steps mode). Several can overlap.
+    struct Shot
+    {
+        bool active = false;
+        const SampleData* d = nullptr;
+        const Scene* sc = nullptr;
+        unsigned gen = 0;
+        double pos = 0.0, to = 0.0, rate = 1.0, relStart = 0.0;
+        float relSamples = 1.0f;
+        int delay = 0;
+        Env env;
+        EnvP ep;
+    };
+
     struct Voice
     {
-        bool active = false, stopping = false, useStretch = false;
+        bool active = false, stopping = false, useStretch = false, stepsOn = false;
         double pos = 0.0, inPosD = 0.0;
         juce::int64 inPosI = 0;
-        float fade = 0.0f, lastVol = 0.0f, lastTranspose = 0.0f, fd = 1.0f;
-        int startBar = 0;
+        float lastVol = 0.0f, lastTranspose = 0.0f, fd = 1.0f;
+        float cutSm = 1.0f, fenvLevel = 0.0f;
+        int startBar = 0, stepBar0 = 0;
         const Scene* scene = nullptr;
         unsigned gen = 0;
+        Env env;
+        Svf flt;
+        Shot shots[8];
         juce::AudioBuffer<float> inBuf;
         signalsmith::stretch::SignalsmithStretch<float> stretch;
     };
@@ -145,6 +204,10 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void onBar (double barLen);
     void startVoice (Voice& v, const Track& tr, const Scene& sc, double barLen);
+    void spawnShot (Voice& v, const Scene& sc, const SampleData& d, int slice, int delay);
+    void renderShot (Shot& s, float* b0, float* b1, int n);
+    void applyFilter (Voice& v, const Scene& sc, float* b0, float* b1, int n);
+    static EnvP makeEnvP (const Scene& sc, double sr);
     static bool effLoop (const Track& tr, const Scene& sc);
     void pickSceneImpl (int t, int k);
     void renderChunk (float* L, float* R, int n, double barLen);
@@ -157,7 +220,7 @@ private:
 
     juce::CriticalSection dataLock;
     Voice voices[kTracks];
-    juce::AudioBuffer<float> trackBuf;
+    juce::AudioBuffer<float> trackBuf, voiceBuf;
     juce::SmoothedValue<float> masterGain;
 
     double hostRate = 44100.0;

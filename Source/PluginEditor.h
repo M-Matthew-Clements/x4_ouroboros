@@ -19,6 +19,7 @@ private:
     double used = 0, budget = 1;
 };
 
+// Compact performance strip: scenes, play, load, volume.
 class TrackStrip : public juce::Component
 {
 public:
@@ -32,18 +33,66 @@ private:
     X4Processor& proc;
     const int t;
 
-    juce::Label title;
-    juce::ToggleButton longBtn { "LONG" }, loopBtn { "Loop" }, muteBtn { "Mute" };
+    juce::Label title, volLabel;
+    juce::ToggleButton longBtn { "LONG" }, muteBtn { "Mute" };
     juce::TextButton scene[kScenes], loadBtn { "Load" }, clearBtn { "Clear" }, playBtn { "PLAY" };
-    juce::ComboBox stretchBox, barsBox;
-    juce::Slider pitch, vol;
-    juce::Label pitchLabel, volLabel;
+    juce::Slider vol;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Colour defaultBtn;
     float prog = 0.0f;
-    bool isActive = false;
+    bool isActive = false, activeShown = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrackStrip)
+};
+
+// Waveform of the scene being edited, with draggable region handles and a playhead.
+class WaveformView : public juce::Component
+{
+public:
+    explicit WaveformView (X4Processor& p) : proc (p) {}
+    void setTrack (int t) { track = t; }
+    void update();                             // repaints only when something visible changed
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+
+private:
+    void dragTo (const juce::MouseEvent&);
+    X4Processor& proc;
+    int track = 0, dragging = 0;
+    juce::uint64 lastSig = 0;
+};
+
+// Detail editor for the active track's current scene.
+class TrackEditor : public juce::Component
+{
+public:
+    explicit TrackEditor (X4Processor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void refresh();
+
+private:
+    struct Knob
+    {
+        juce::Slider s;
+        juce::Label l;
+    };
+    Scene& S();
+    int trk() const { return proc.activeTrack.load(); }
+    void setupKnob (Knob&, const juce::String& name, double lo, double hi, double step, double skew,
+                    std::function<void (float)> onChange);
+    void setMode (int m);
+
+    X4Processor& proc;
+    WaveformView wave;
+    juce::Label title, regionLabel;
+    juce::TextButton modeBtn[3], stepBtn[16];
+    juce::ComboBox stretchBox, barsBox, ftypeBox, slicesBox, ratioBox;
+    juce::ToggleButton syncBtn { "Sync" };
+    Knob pitch, atk, dec, sus, rel, cut, res, fenv, fdec;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrackEditor)
 };
 
 class MidiPanel : public juce::Component
@@ -93,6 +142,7 @@ private:
     juce::Label bpmLabel, masterLabel, cpuLabel, statusLabel;
     MemMeter mem;
     MidiPanel midiPanel;
+    TrackEditor trackEditor;
     std::unique_ptr<TrackStrip> strips[kTracks];
     int beat = -1;
 

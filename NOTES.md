@@ -24,8 +24,9 @@ Push to GitHub -> Actions builds on Windows -> download artifact
       (1 select, 2 hit = play once/stop, 3 loop = play/stop), soft takeover, fade in/out,
       active-track highlight, MIDI panel. Volume + pitch controls live; start/end, sends,
       filter, LFO controls can be learned now and go live in later stages.
-- [ ] Stage 2b: sequencer steps mode (host tempo sync in plugin mode)
-- [ ] Stage 3: ADSR, filter, slicing, sidechain
+- [x] Stage 3: steps mode (16 steps, slices, rate, sync), region start/end (waveform handles + knobs),
+      ADSR on loops and shots, per-track TPT filter (LP/HP/BP) with envelope, active-track editor panel
+- [ ] Stage 3b: sidechain (duck), reverse, scene copy/paste, bar-quantised hit option
 - [ ] Stage 4: FX, simplest first (filter, EQ, drive, tremolo), then delay,
       chorus, reverb, lo-fi, granular
 - [ ] Stage 5: touch-friendly UI polish, state save/load, VST3 testing in a DAW
@@ -51,3 +52,15 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - Pads/CC act on the ACTIVE track (last pad row hit, or the strip you tapped).
 - Hit/loop banks are quantised to the next bar; no pause/resume yet (stop restarts from the top).
 - Debug log: %TEMP%\x4_ouroboros_log.txt
+
+## Stage 3 notes
+- Scene params added: mode (loop/one-shot/steps), start/end, slices, ratio (1/4,1/2,1,2,4), sync,
+  16-bit step mask, ADSR, filter type/cutoff/res/env amount/env decay.
+- Window layout: 4 compact strips (scenes, play, load, volume) + editor panel for the ACTIVE track.
+- Steps: sample-accurate triggers inside each 256-sample chunk, up to 8 overlapping shots per track.
+  Slice k plays on step m where k = m % slices. Shots use native rate x pitch (no time-stretch).
+- Region: loops/one-shots/slices all work inside [start, end]; stretch + bars fit the REGION length.
+- Filter bypasses when fully open (LP at max / HP at min, no env) to save CPU.
+- MIDI controls now live: bank 1 knobs = Start / End, bank 2 knob 1 = filter cutoff, knob 2 = resonance.
+  Still pending: bus sends A-D (bank 1/2 sliders), LFO (bank 3).
+- Headless test harness lives outside the repo (sanitizer build of the real engine + editor).

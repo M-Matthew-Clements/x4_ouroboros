@@ -3,27 +3,41 @@
 
 namespace
 {
-    inline float tap (const float* x, int len, int i, bool loop)
-    {
-        if (loop)
-        {
-            if (i < 0)    i += len;
-            else if (i >= len) i -= len;
-            return x[i];
-        }
-        return (i < 0 || i >= len) ? 0.0f : x[i];
-    }
-
     // 4-point Catmull-Rom interpolation
-    inline float hermite (const float* x, int len, int i, float f, bool loop)
+    inline float herm (float ym1, float y0, float y1, float y2, float f)
     {
-        const float ym1 = tap (x, len, i - 1, loop), y0 = tap (x, len, i, loop);
-        const float y1  = tap (x, len, i + 1, loop), y2 = tap (x, len, i + 2, loop);
         const float c1 = 0.5f * (y1 - ym1);
         const float c2 = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
         const float c3 = 0.5f * (y2 - ym1) + 1.5f * (y0 - y1);
         return ((c3 * f + c2) * f + c1) * f + y0;
     }
+
+    // interpolate wrapping inside the region [lo, hi) (loops)
+    inline float hermLoop (const float* x, int lo, int hi, int i, float f)
+    {
+        const int rl = hi - lo;
+        auto t = [&] (int k) { if (k < lo) k += rl; else if (k >= hi) k -= rl; return x[k]; };
+        return herm (t (i - 1), t (i), t (i + 1), t (i + 2), f);
+    }
+
+    // interpolate with silence outside the whole buffer (one-shots, shots)
+    inline float hermOnce (const float* x, int len, int i, float f)
+    {
+        auto t = [&] (int k) { return (k < 0 || k >= len) ? 0.0f : x[k]; };
+        return herm (t (i - 1), t (i), t (i + 1), t (i + 2), f);
+    }
+
+    struct Region { int lo, hi; };
+    inline Region regionOf (const Scene& sc, int len)
+    {
+        int lo = (int) (sc.start.load() * (float) len);
+        int hi = (int) (sc.end.load() * (float) len);
+        lo = juce::jlimit (0, juce::jmax (0, len - 64), lo);
+        hi = juce::jlimit (lo + 64, len, hi);
+        return { lo, hi };
+    }
+
+    const double kRatios[5] = { 0.25, 0.5, 1.0, 2.0, 4.0 };
 }
 
 void x4Log (const juce::String& message)
@@ -79,6 +93,7 @@ void X4Processor::prepareToPlay (double sampleRate, int)
     x4Log ("prepareToPlay sr=" + juce::String (sampleRate));
     hostRate = sampleRate;
     trackBuf.setSize (2, kChunk);
+    voiceBuf.setSize (2, kChunk);
     midiCollector.reset (sampleRate);
     devMidi.ensureSize (4096);
     masterGain.reset (sampleRate, 0.02);
@@ -87,6 +102,9 @@ void X4Processor::prepareToPlay (double sampleRate, int)
     for (auto& v : voices)
     {
         v.active = false;
+        v.stepsOn = false;
+        v.flt.reset();
+        for (auto& s : v.shots) s.active = false;
         v.stretch.presetDefault (2, (float) sampleRate);
         // Warm-up so the library allocates its internal buffers now, not on the audio thread.
         std::vector<float> dummy ((size_t) v.stretch.outputSeekLength (4.0f) + 16, 0.0f);
@@ -179,6 +197,26 @@ void X4Processor::loadSceneAsync (int t, int k, const juce::File& file, bool gue
                     sd = nullptr;
                     err = "Could not read the file";
                 }
+                else
+                {
+                    const int total = sd->buf.getNumSamples(), bins = 1000;
+                    sd->peaks.assign ((size_t) bins * 2, 0.0f);
+                    const float* a = sd->buf.getReadPointer (0);
+                    const float* b = numCh > 1 ? sd->buf.getReadPointer (1) : a;
+                    for (int k = 0; k < bins; ++k)
+                    {
+                        const int s0 = (int) ((juce::int64) total * k / bins), s1 = juce::jmax (s0 + 1, (int) ((juce::int64) total * (k + 1) / bins));
+                        float mn = 1.0f, mx = -1.0f;
+                        for (int i = s0; i < s1 && i < total; ++i)
+                        {
+                            const float s = 0.5f * (a[i] + b[i]);
+                            mn = juce::jmin (mn, s);
+                            mx = juce::jmax (mx, s);
+                        }
+                        sd->peaks[(size_t) k * 2] = mn;
+                        sd->peaks[(size_t) k * 2 + 1] = mx;
+                    }
+                }
             }
         }
 
@@ -222,6 +260,8 @@ void X4Processor::applyLoaded (int t, int k, std::shared_ptr<SampleData> sd, con
     // Guess a sensible bar count from the sample length and current tempo.
     if (guessBars)
     {
+    sc.start = 0.0f;
+    sc.end = 1.0f;
     const double barSec = 240.0 / (double) bpmParam->load();
     const double est = ((double) sd->buf.getNumSamples() / sd->rate) / barSec;
     int best = 1;
@@ -288,8 +328,17 @@ void X4Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
     }
     if (! run && wasRunning)
         for (auto& v : voices)
+        {
             if (v.active)
                 v.stopping = true;
+            v.stepsOn = false;
+            for (auto& s : v.shots)
+                if (s.active && s.env.stage != 4 && s.env.stage != 0)
+                {
+                    s.env.stage = 4;
+                    s.env.relDec = s.env.level / (float) (0.02 * hostRate);
+                }
+        }
     wasRunning = run;
 
     const double barLen = 240.0 / (double) bpmParam->load() * hostRate;
@@ -338,6 +387,39 @@ void X4Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
     cpuLoad = cpuLoad.load() * 0.9f + load * 0.1f;
 }
 
+namespace
+{
+    inline void gateOff (Env& e, float relSamples)
+    {
+        if (e.stage == 0 || e.stage == 4)
+            return;
+        e.stage = 4;
+        e.relDec = e.level / juce::jmax (1.0f, relSamples);
+    }
+
+    inline float envNext (Env& e, const EnvP& p)
+    {
+        switch (e.stage)
+        {
+            case 1: e.level += p.atkInc; if (e.level >= 1.0f) { e.level = 1.0f; e.stage = 2; } break;
+            case 2: e.level -= p.decDec; if (e.level <= p.sus) { e.level = p.sus; e.stage = 3; } break;
+            case 3: e.level = p.sus; break;
+            case 4: e.level -= e.relDec; if (e.level <= 0.0f) { e.level = 0.0f; e.stage = 0; } break;
+            default: e.level = 0.0f; break;
+        }
+        return e.level;
+    }
+}
+
+EnvP X4Processor::makeEnvP (const Scene& sc, double sr)
+{
+    EnvP p;
+    p.sus = juce::jlimit (0.0f, 1.0f, sc.sus.load());
+    p.atkInc = 1.0f / (float) (juce::jmax (0.002f, sc.atk.load()) * sr);
+    p.decDec = (1.0f - p.sus) / (float) (juce::jmax (0.005f, sc.dec.load()) * sr);
+    return p;
+}
+
 void X4Processor::onBar (double barLen)
 {
     ++barCount;
@@ -360,14 +442,28 @@ void X4Processor::onBar (double barLen)
         {
             if (v.active)
                 v.stopping = true;
+            v.stepsOn = false;
             continue;
         }
+
+        if (sc.mode.load() == 1)                    // steps scene: the loop voice (if any) ends at the bar line
+        {
+            if (v.active)
+                v.stopping = true;
+            if (! v.stepsOn)
+            {
+                v.stepsOn = true;
+                v.stepBar0 = barCount;
+            }
+            continue;
+        }
+        v.stepsOn = false;
 
         if (! v.active || v.stopping || changed || v.scene != &sc || v.gen != sc.gen.load())
             startVoice (v, tr, sc, barLen);
         else if (effLoop (tr, sc) && sc.stretch.load() == Varispeed
                  && (barCount - v.startBar) % juce::jmax (1, sc.bars.load()) == 0)
-            v.pos = 0.0;                 // re-lock the loop to the grid
+            v.pos = (double) regionOf (sc, d->buf.getNumSamples()).lo;     // re-lock the loop to the grid
     }
 }
 
@@ -381,28 +477,31 @@ void X4Processor::startVoice (Voice& v, const Track& tr, const Scene& sc, double
 {
     const SampleData& d = *sc.data;
     const int len = d.buf.getNumSamples();
+    const auto reg = regionOf (sc, len);
     v.active = true;
     v.stopping = false;
-    v.fade = 0.0f;
-    v.pos = 0.0;
+    v.env = Env { 1, 0.0f, 0.0f };
+    v.pos = (double) reg.lo;
     v.startBar = barCount;
     v.scene = &sc;
     v.gen = sc.gen.load();
     v.useStretch = false;
+    v.fenvLevel = 1.0f;
 
     if (effLoop (tr, sc) && sc.stretch.load() == TimeStretch)
     {
-        const double r = (double) len / ((double) juce::jmax (1, sc.bars.load()) * barLen);
+        const int rl = reg.hi - reg.lo;
+        const double r = (double) rl / ((double) juce::jmax (1, sc.bars.load()) * barLen);
         if (r >= 0.25 && r <= 4.0)
         {
             const float transpose = (float) (d.rate / hostRate * std::pow (2.0, sc.pitch.load() / 12.0));
             v.stretch.setTransposeFactor (transpose);
             v.lastTranspose = transpose;
             const int L = v.stretch.outputSeekLength ((float) r);
-            if (L < len)
+            if (L < rl)
             {
-                const float* c0 = d.buf.getReadPointer (0);
-                const float* c1 = d.buf.getNumChannels() > 1 ? d.buf.getReadPointer (1) : c0;
+                const float* c0 = d.buf.getReadPointer (0) + reg.lo;
+                const float* c1 = d.buf.getNumChannels() > 1 ? d.buf.getReadPointer (1) + reg.lo : c0;
                 const float* src[2] = { c0, c1 };
                 v.stretch.outputSeek (src, L);
                 v.inPosI = L;
@@ -413,68 +512,236 @@ void X4Processor::startVoice (Voice& v, const Track& tr, const Scene& sc, double
     }
 }
 
+void X4Processor::spawnShot (Voice& v, const Scene& sc, const SampleData& d, int slice, int delay)
+{
+    Shot* s = nullptr;
+    for (auto& c : v.shots)
+        if (! c.active) { s = &c; break; }
+    if (s == nullptr)                                   // all busy: steal the quietest
+    {
+        s = &v.shots[0];
+        for (auto& c : v.shots)
+            if (c.env.level < s->env.level)
+                s = &c;
+    }
+
+    const int len = d.buf.getNumSamples();
+    const auto reg = regionOf (sc, len);
+    const int ns = juce::jlimit (1, 16, sc.slices.load());
+    const double sg = (double) (reg.hi - reg.lo) / ns;
+    s->d = &d;
+    s->sc = &sc;
+    s->gen = sc.gen.load();
+    s->pos = (double) reg.lo + slice * sg;
+    s->to = s->pos + sg;
+    s->rate = d.rate / hostRate * std::pow (2.0, sc.pitch.load() / 12.0);
+    s->relSamples = (float) (juce::jmax (0.008f, sc.rel.load()) * hostRate);
+    s->relStart = juce::jmax (s->pos + 0.5 * sg, s->to - (double) s->relSamples * s->rate);
+    s->delay = delay;
+    s->ep = makeEnvP (sc, hostRate);
+    s->env = Env { 1, 0.0f, 0.0f };
+    s->active = true;
+    v.fenvLevel = 1.0f;
+}
+
+void X4Processor::renderShot (Shot& s, float* b0, float* b1, int n)
+{
+    if (s.sc->gen.load() != s.gen || s.sc->data.get() != s.d)
+    {
+        s.active = false;                               // its sample was replaced or cleared
+        return;
+    }
+    const int len = s.d->buf.getNumSamples();
+    const float* c0 = s.d->buf.getReadPointer (0);
+    const float* c1 = s.d->buf.getNumChannels() > 1 ? s.d->buf.getReadPointer (1) : c0;
+
+    for (int i = 0; i < n; ++i)
+    {
+        if (s.delay > 0)
+        {
+            --s.delay;
+            continue;
+        }
+        if (s.pos >= s.to)
+        {
+            s.active = false;
+            return;
+        }
+        if (s.env.stage != 4 && s.pos >= s.relStart)
+            gateOff (s.env, s.relSamples);
+        const float e = envNext (s.env, s.ep);
+        const int i0 = (int) s.pos;
+        const float f = (float) (s.pos - (double) i0);
+        b0[i] += hermOnce (c0, len, i0, f) * e;
+        b1[i] += hermOnce (c1, len, i0, f) * e;
+        s.pos += s.rate;
+        if (s.env.stage == 0)
+        {
+            s.active = false;
+            return;
+        }
+    }
+}
+
+void X4Processor::applyFilter (Voice& v, const Scene& sc, float* b0, float* b1, int n)
+{
+    const int type = sc.ftype.load();
+    const float cutT = sc.cut.load(), res = juce::jlimit (0.5f, 18.0f, sc.res.load()), fe = sc.fenv.load();
+    v.cutSm += (cutT - v.cutSm) * 0.25f;
+    v.fenvLevel *= std::exp (-(float) n / (juce::jmax (0.02f, sc.fdec.load()) * (float) hostRate));
+
+    const bool bypass = fe < 0.001f && ((type == 0 && v.cutSm > 0.985f) || (type == 1 && v.cutSm < 0.015f));
+    if (bypass)
+    {
+        v.flt.reset();
+        return;
+    }
+    for (int off = 0; off < n; off += 32)
+    {
+        const int m = juce::jmin (32, n - off);
+        const float oct = fe * 5.0f * v.fenvLevel;
+        const float fc = 20.0f * std::pow (1000.0f, v.cutSm) * std::pow (2.0f, oct);
+        v.flt.setup (fc, res, hostRate);
+        for (int i = off; i < off + m; ++i)
+        {
+            b0[i] = v.flt.process (0, b0[i], type);
+            b1[i] = v.flt.process (1, b1[i], type);
+        }
+    }
+}
+
 void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
 {
+    const bool run = running.load();
+    float* tb0 = trackBuf.getWritePointer (0);
+    float* tb1 = trackBuf.getWritePointer (1);
+    float* vb0 = voiceBuf.getWritePointer (0);
+    float* vb1 = voiceBuf.getWritePointer (1);
+
     for (int t = 0; t < kTracks; ++t)
     {
         auto& tr = tracks[t];
         auto& v = voices[t];
-        if (! v.active)
-        {
-            tr.playing = false;
-            continue;
-        }
-
         const Scene& sc = tr.scenes[tr.cur.load()];
         const SampleData* d = sc.data.get();
-        if (d == nullptr || v.scene != &sc || v.gen != sc.gen.load())
+
+        juce::FloatVectorOperations::clear (tb0, n);
+        juce::FloatVectorOperations::clear (tb1, n);
+
+        // ---- loop / one-shot voice (keeps playing its own scene until the next bar line) ----
+        bool finished = false, oneShot = false;
+        if (v.active)
         {
-            v.active = false;
-            tr.playing = false;
-            continue;
+            const Scene* vs = v.scene;
+            const SampleData* vd = vs != nullptr ? vs->data.get() : nullptr;
+            if (vd == nullptr || vs->gen.load() != v.gen)
+                v.active = false;
+            else
+            {
+                if (! tr.armed.load())
+                    v.stopping = true;
+                const bool loop = effLoop (tr, *vs);
+                oneShot = ! loop;
+                if (v.useStretch)
+                    renderStretch (v, *vd, *vs, vb0, vb1, n, barLen);
+                else
+                    renderResample (v, *vd, *vs, loop, vb0, vb1, n, barLen, finished);
+
+                const EnvP ep = makeEnvP (*vs, hostRate);
+                const float relS = (float) (juce::jmax (0.008f, vs->rel.load()) * hostRate);
+                for (int i = 0; i < n; ++i)
+                {
+                    if (v.stopping)
+                        gateOff (v.env, relS);
+                    const float e = envNext (v.env, ep);
+                    tb0[i] += vb0[i] * e;
+                    tb1[i] += vb1[i] * e;
+                    if (v.stopping && v.env.stage == 0)
+                    {
+                        v.active = false;
+                        break;
+                    }
+                }
+            }
         }
-        if (! tr.armed.load())
-            v.stopping = true;
 
-        float* o0 = trackBuf.getWritePointer (0);
-        float* o1 = trackBuf.getWritePointer (1);
-        bool finished = false;
-        if (v.useStretch)
-            renderStretch (v, *d, sc, o0, o1, n, barLen);
+        // ---- steps scheduler ----
+        const bool stepsRun = run && tr.armed.load() && sc.mode.load() == 1 && d != nullptr && v.stepsOn;
+        if (stepsRun)
+        {
+            const double ratio = kRatios[juce::jlimit (0, 4, sc.ratioIdx.load())];
+            const double perBar = 16.0 * ratio, stepLen = barLen / perBar;
+            const double barsElapsed = sc.sync.load() ? (double) (barCount - 1) : (double) (barCount - v.stepBar0);
+            const double phase0 = barsElapsed * perBar + clockPos / stepLen;
+            const double phase1 = phase0 + (double) n / stepLen;
+            const unsigned mask = sc.stepMask.load();
+            const int ns = juce::jlimit (1, 16, sc.slices.load());
+            for (auto m = (juce::int64) std::ceil (phase0 - 1.0e-9); (double) m < phase1 - 1.0e-9; ++m)
+            {
+                const int step = (int) (m % 16);
+                if (mask & (1u << step))
+                {
+                    const int off = juce::jlimit (0, n - 1, (int) std::lround (((double) m - phase0) * stepLen));
+                    spawnShot (v, sc, *d, (int) (m % ns), off);
+                }
+            }
+            tr.stepIndex = (int) ((juce::int64) std::floor (phase1 - 1.0e-9) % 16);
+        }
         else
-            renderResample (v, *d, sc, effLoop (tr, sc), o0, o1, n, barLen, finished);
+            tr.stepIndex = -1;
 
-        const float vol = tr.mute.load() ? 0.0f : tr.volume.load();
-        const float fadeUp = 1.0f / (float) (0.002 * hostRate);
-        const float fadeDn = 1.0f / (float) (0.008 * hostRate);
-        const float v0 = v.lastVol;
+        bool shotsActive = false;
+        for (auto& s : v.shots)
+            if (s.active)
+            {
+                renderShot (s, tb0, tb1, n);
+                shotsActive = shotsActive || s.active;
+            }
+
+        // fades and volume run even when idle so levels never jump
         const float fdTarget = tr.fadeTarget.load();
         const float fdStep = 1.0f / (float) (juce::jmax (0.05f, fadeParam->load()) * hostRate);
-        for (int i = 0; i < n; ++i)
-        {
-            if (v.fd < fdTarget)      v.fd = juce::jmin (fdTarget, v.fd + fdStep);
-            else if (v.fd > fdTarget) v.fd = juce::jmax (fdTarget, v.fd - fdStep);
-            if (v.stopping)
-                v.fade = juce::jmax (0.0f, v.fade - fadeDn);
-            else if (v.fade < 1.0f)
-                v.fade = juce::jmin (1.0f, v.fade + fadeUp);
-            const float g = (v0 + (vol - v0) * (float) (i + 1) / (float) n) * v.fade * v.fd;
-            L[i] += o0[i] * g;
-            R[i] += o1[i] * g;
-        }
-        v.lastVol = vol;
 
-        const int len = d->buf.getNumSamples();
-        if (v.stopping && v.fade <= 0.0f)
-            v.active = false;
-        if (finished)
+        if (v.active || shotsActive)
+        {
+            applyFilter (v, sc, tb0, tb1, n);
+            const float vol = tr.mute.load() ? 0.0f : tr.volume.load();
+            const float v0 = v.lastVol;
+            for (int i = 0; i < n; ++i)
+            {
+                if (v.fd < fdTarget)      v.fd = juce::jmin (fdTarget, v.fd + fdStep);
+                else if (v.fd > fdTarget) v.fd = juce::jmax (fdTarget, v.fd - fdStep);
+                const float g = (v0 + (vol - v0) * (float) (i + 1) / (float) n) * v.fd;
+                L[i] += tb0[i] * g;
+                R[i] += tb1[i] * g;
+            }
+            v.lastVol = vol;
+        }
+        else
+        {
+            v.flt.reset();
+            v.lastVol = tr.mute.load() ? 0.0f : tr.volume.load();
+            const float ramp = fdStep * (float) n;
+            if (v.fd < fdTarget)      v.fd = juce::jmin (fdTarget, v.fd + ramp);
+            else if (v.fd > fdTarget) v.fd = juce::jmax (fdTarget, v.fd - ramp);
+        }
+
+        if (finished && oneShot)
         {
             v.active = false;
             tr.armed = false;            // one-shots disarm when they finish
         }
-        tr.playing = v.active;
-        const double p = v.useStretch ? (double) (v.inPosI % len) : v.pos;
-        tr.progress = (float) juce::jlimit (0.0, 1.0, p / (double) len);
+
+        tr.playing = v.active || stepsRun;
+        if (v.active && v.scene != nullptr && v.scene->data)
+        {
+            const int len = v.scene->data->buf.getNumSamples();
+            const auto reg = regionOf (*v.scene, len);
+            const double p = v.useStretch ? (double) reg.lo + (double) (v.inPosI % juce::jmax (1, reg.hi - reg.lo)) : v.pos;
+            tr.progress = (float) juce::jlimit (0.0, 1.0, p / (double) len);
+        }
+        else if (stepsRun && barLen > 0.0)
+            tr.progress = (float) juce::jlimit (0.0, 1.0, clockPos / barLen);
     }
 }
 
@@ -482,20 +749,25 @@ void X4Processor::renderResample (Voice& v, const SampleData& d, const Scene& sc
                                   int n, double barLen, bool& finished)
 {
     const int len = d.buf.getNumSamples();
+    const auto reg = regionOf (sc, len);
+    const int lo = reg.lo, hi = reg.hi, rl = hi - lo;
     const float* c0 = d.buf.getReadPointer (0);
     const float* c1 = d.buf.getNumChannels() > 1 ? d.buf.getReadPointer (1) : c0;
 
     double rate = d.rate / hostRate;
     if (loop && sc.stretch.load() == Varispeed)
-        rate = (double) len / ((double) juce::jmax (1, sc.bars.load()) * barLen);
+        rate = (double) rl / ((double) juce::jmax (1, sc.bars.load()) * barLen);
     rate *= std::pow (2.0, sc.pitch.load() / 12.0);
+
+    if (loop && (v.pos < (double) lo || v.pos >= (double) hi))          // region was moved under the playhead
+        v.pos = (double) lo + std::fmod (std::fmod (v.pos - (double) lo, (double) rl) + (double) rl, (double) rl);
 
     for (int i = 0; i < n; ++i)
     {
-        if (v.pos >= (double) len)
+        if (v.pos >= (double) hi)
         {
             if (loop)
-                v.pos = std::fmod (v.pos, (double) len);
+                v.pos = (double) lo + std::fmod (v.pos - (double) lo, (double) rl);
             else
             {
                 finished = true;
@@ -506,8 +778,16 @@ void X4Processor::renderResample (Voice& v, const SampleData& d, const Scene& sc
         }
         const int i0 = (int) v.pos;
         const float f = (float) (v.pos - (double) i0);
-        o0[i] = hermite (c0, len, i0, f, loop);
-        o1[i] = hermite (c1, len, i0, f, loop);
+        if (loop)
+        {
+            o0[i] = hermLoop (c0, lo, hi, i0, f);
+            o1[i] = hermLoop (c1, lo, hi, i0, f);
+        }
+        else
+        {
+            o0[i] = hermOnce (c0, len, i0, f);
+            o1[i] = hermOnce (c1, len, i0, f);
+        }
         v.pos += rate;
     }
 }
@@ -516,10 +796,12 @@ void X4Processor::renderStretch (Voice& v, const SampleData& d, const Scene& sc,
                                  int n, double barLen)
 {
     const int len = d.buf.getNumSamples();
-    const float* c0 = d.buf.getReadPointer (0);
-    const float* c1 = d.buf.getNumChannels() > 1 ? d.buf.getReadPointer (1) : c0;
+    const auto reg = regionOf (sc, len);
+    const int rl = reg.hi - reg.lo;
+    const float* c0 = d.buf.getReadPointer (0) + reg.lo;
+    const float* c1 = d.buf.getNumChannels() > 1 ? d.buf.getReadPointer (1) + reg.lo : c0;
 
-    const double r = juce::jlimit (0.25, 4.0, (double) len / ((double) juce::jmax (1, sc.bars.load()) * barLen));
+    const double r = juce::jlimit (0.25, 4.0, (double) rl / ((double) juce::jmax (1, sc.bars.load()) * barLen));
     const float transpose = (float) (d.rate / hostRate * std::pow (2.0, sc.pitch.load() / 12.0));
     if (transpose != v.lastTranspose)
     {
@@ -538,12 +820,12 @@ void X4Processor::renderStretch (Voice& v, const SampleData& d, const Scene& sc,
 
     float* i0 = v.inBuf.getWritePointer (0);
     float* i1 = v.inBuf.getWritePointer (1);
-    int idx = (int) (v.inPosI % len);
+    int idx = (int) (v.inPosI % rl);
     for (int j = 0; j < inN; ++j)
     {
         i0[j] = c0[idx];
         i1[j] = c1[idx];
-        if (++idx >= len)
+        if (++idx >= rl)
             idx = 0;
     }
 
@@ -552,10 +834,10 @@ void X4Processor::renderStretch (Voice& v, const SampleData& d, const Scene& sc,
     v.stretch.process (ins, inN, outs, n);
 
     v.inPosI = target;
-    while (v.inPosI >= len)
+    while (v.inPosI >= rl)
     {
-        v.inPosI -= len;
-        v.inPosD -= (double) len;
+        v.inPosI -= rl;
+        v.inPosD -= (double) rl;
     }
 }
 
@@ -709,29 +991,36 @@ void X4Processor::padAct (int q, int r, int c)
 
 bool X4Processor::getNorm (int t, int q, int k, float& out)
 {
-    if (q != 0)
-        return false;                             // other banks arrive with sends / filter / LFO
-    if (k == 0)
+    auto& tr = tracks[t];
+    auto& sc = tr.scenes[targetScene (t)];
+    if (q == 0)
     {
-        out = juce::jlimit (0.0f, 1.0f, tracks[t].volume.load() / 1.2f);
+        if (k == 0) { out = juce::jlimit (0.0f, 1.0f, tr.volume.load() / 1.2f); return true; }
+        if (k == 1) { out = juce::jlimit (0.0f, 1.0f, (sc.pitch.load() + 24.0f) / 48.0f); return true; }
+        if (k == 2) { out = sc.start.load(); return true; }
+        out = sc.end.load();
         return true;
     }
-    if (k == 1)
-    {
-        out = juce::jlimit (0.0f, 1.0f, (tracks[t].scenes[targetScene (t)].pitch.load() + 24.0f) / 48.0f);
-        return true;
-    }
-    return false;
+    if (q == 1 && k == 2) { out = sc.cut.load(); return true; }
+    if (q == 1 && k == 3) { out = juce::jlimit (0.0f, 1.0f, (sc.res.load() - 0.5f) / 17.5f); return true; }
+    return false;                                 // sends / LFO arrive with the effects stage
 }
 
 void X4Processor::setNorm (int t, int q, int k, float x)
 {
-    if (q != 0)
-        return;
-    if (k == 0)
-        tracks[t].volume = x * 1.2f;
-    else if (k == 1)
-        tracks[t].scenes[targetScene (t)].pitch = (float) juce::roundToInt (x * 48.0f - 24.0f);
+    auto& tr = tracks[t];
+    auto& sc = tr.scenes[targetScene (t)];
+    if (q == 0)
+    {
+        if (k == 0)      tr.volume = x * 1.2f;
+        else if (k == 1) sc.pitch = (float) juce::roundToInt (x * 48.0f - 24.0f);
+        else if (k == 2) sc.start = juce::jmin (x, sc.end.load() - 0.01f);
+        else             sc.end = juce::jmax (x, sc.start.load() + 0.01f);
+    }
+    else if (q == 1 && k == 2)
+        sc.cut = x;
+    else if (q == 1 && k == 3)
+        sc.res = 0.5f + x * 17.5f;
 }
 
 void X4Processor::ccIn (int cc, int value)
@@ -1013,6 +1302,22 @@ void X4Processor::getStateInformation (juce::MemoryBlock& destData)
             se->setAttribute ("stretch", sc.stretch.load());
             se->setAttribute ("bars", sc.bars.load());
             se->setAttribute ("pitch", (double) sc.pitch.load());
+            se->setAttribute ("mode", sc.mode.load());
+            se->setAttribute ("start", (double) sc.start.load());
+            se->setAttribute ("end", (double) sc.end.load());
+            se->setAttribute ("slices", sc.slices.load());
+            se->setAttribute ("ratio", sc.ratioIdx.load());
+            se->setAttribute ("sync", (int) sc.sync.load());
+            se->setAttribute ("mask", (int) sc.stepMask.load());
+            se->setAttribute ("atk", (double) sc.atk.load());
+            se->setAttribute ("dec", (double) sc.dec.load());
+            se->setAttribute ("sus", (double) sc.sus.load());
+            se->setAttribute ("rel", (double) sc.rel.load());
+            se->setAttribute ("ftype", sc.ftype.load());
+            se->setAttribute ("cut", (double) sc.cut.load());
+            se->setAttribute ("res", (double) sc.res.load());
+            se->setAttribute ("fenv", (double) sc.fenv.load());
+            se->setAttribute ("fdec", (double) sc.fdec.load());
         }
     }
     auto* me = xml.createNewChildElement ("Midi");
@@ -1069,6 +1374,22 @@ void X4Processor::setStateInformation (const void* data, int sizeInBytes)
             sc.stretch = juce::jlimit (0, 2, se->getIntAttribute ("stretch", TimeStretch));
             sc.bars = juce::jlimit (1, 16, se->getIntAttribute ("bars", 4));
             sc.pitch = (float) se->getDoubleAttribute ("pitch", 0.0);
+            sc.mode = juce::jlimit (0, 1, se->getIntAttribute ("mode", 0));
+            sc.start = (float) se->getDoubleAttribute ("start", 0.0);
+            sc.end = (float) se->getDoubleAttribute ("end", 1.0);
+            sc.slices = juce::jlimit (1, 16, se->getIntAttribute ("slices", 1));
+            sc.ratioIdx = juce::jlimit (0, 4, se->getIntAttribute ("ratio", 2));
+            sc.sync = se->getIntAttribute ("sync", 1) != 0;
+            sc.stepMask = (unsigned) se->getIntAttribute ("mask", 0x1111);
+            sc.atk = (float) se->getDoubleAttribute ("atk", 0.0);
+            sc.dec = (float) se->getDoubleAttribute ("dec", 0.3);
+            sc.sus = (float) se->getDoubleAttribute ("sus", 1.0);
+            sc.rel = (float) se->getDoubleAttribute ("rel", 0.05);
+            sc.ftype = juce::jlimit (0, 2, se->getIntAttribute ("ftype", 0));
+            sc.cut = (float) se->getDoubleAttribute ("cut", 1.0);
+            sc.res = (float) se->getDoubleAttribute ("res", 0.7);
+            sc.fenv = (float) se->getDoubleAttribute ("fenv", 0.0);
+            sc.fdec = (float) se->getDoubleAttribute ("fdec", 0.3);
 
             const juce::File f (se->getStringAttribute ("path"));
             if (f.existsAsFile())

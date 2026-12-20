@@ -37,57 +37,27 @@ TrackStrip::TrackStrip (X4Processor& p, int idx) : proc (p), t (idx)
     title.setText ("TRACK " + juce::String (t + 1), juce::dontSendNotification);
     title.setFont (juce::FontOptions (16.0f, juce::Font::bold));
     addMouseListener (this, true);
-    addAndMakeVisible (title);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &longBtn, &loopBtn, &muteBtn, &loadBtn, &clearBtn, &playBtn,
-                                                              &stretchBox, &barsBox, &pitch, &vol, &pitchLabel, &volLabel })
+    for (auto* c : std::initializer_list<juce::Component*> { &title, &longBtn, &muteBtn, &loadBtn, &clearBtn, &playBtn,
+                                                              &vol, &volLabel })
         addAndMakeVisible (*c);
     for (auto& s : scene)
         addAndMakeVisible (s);
 
-    pitchLabel.setText ("Pitch", juce::dontSendNotification);
     volLabel.setText ("Vol", juce::dontSendNotification);
-
-    stretchBox.addItem ("Stretch: Off", 1);
-    stretchBox.addItem ("Varispeed", 2);
-    stretchBox.addItem ("Time-stretch", 3);
-    for (int i = 0; i < 5; ++i)
-        barsBox.addItem (juce::String (kBarOptions[i]) + (kBarOptions[i] == 1 ? " bar" : " bars"), i + 1);
-
-    pitch.setSliderStyle (juce::Slider::LinearHorizontal);
-    pitch.setRange (-24.0, 24.0, 1.0);
-    pitch.setDoubleClickReturnValue (true, 0.0);
-    pitch.setTextBoxStyle (juce::Slider::TextBoxRight, false, 56, 26);
-    pitch.setTextValueSuffix (" st");
     vol.setSliderStyle (juce::Slider::LinearHorizontal);
     vol.setRange (0.0, 1.2, 0.01);
     vol.setDoubleClickReturnValue (true, 0.8);
     vol.setTextBoxStyle (juce::Slider::TextBoxRight, false, 48, 26);
 
     for (int k = 0; k < kScenes; ++k)
-    {
         scene[k].onClick = [this, k] { proc.pickScene (t, k); };
-    }
 
     playBtn.setClickingTogglesState (false);
     playBtn.onClick = [this] { proc.toggleArm (t); };
     longBtn.onClick = [this] { proc.tracks[t].longTrack = longBtn.getToggleState(); };
     muteBtn.onClick = [this] { proc.tracks[t].mute = muteBtn.getToggleState(); };
     vol.onValueChange = [this] { proc.tracks[t].volume = (float) vol.getValue(); };
-
-    loopBtn.onClick = [this]
-    {
-        proc.tracks[t].forceMode = 0;
-        proc.tracks[t].scenes[proc.targetScene (t)].loop = loopBtn.getToggleState();
-    };
-    stretchBox.onChange = [this] { proc.tracks[t].scenes[proc.targetScene (t)].stretch = stretchBox.getSelectedId() - 1; };
-    barsBox.onChange = [this]
-    {
-        const int id = barsBox.getSelectedId();
-        if (id >= 1 && id <= 5)
-            proc.tracks[t].scenes[proc.targetScene (t)].bars = kBarOptions[id - 1];
-    };
-    pitch.onValueChange = [this] { proc.tracks[t].scenes[proc.targetScene (t)].pitch = (float) pitch.getValue(); };
 
     clearBtn.onClick = [this] { proc.clearScene (t, proc.targetScene (t)); };
     loadBtn.onClick = [this]
@@ -117,7 +87,7 @@ void TrackStrip::paint (juce::Graphics& g)
         g.setColour (X4LookAndFeel::accent.withAlpha (0.8f));
         g.drawRoundedRectangle (r, 8.0f, 2.0f);
     }
-    auto bar = r.reduced (12.0f, 0.0f).removeFromBottom (10.0f).reduced (0, 3);
+    auto bar = r.reduced (12.0f, 0.0f).removeFromBottom (9.0f).reduced (0, 3);
     g.setColour (juce::Colour (0xff2c323a));
     g.fillRoundedRectangle (bar, 2.0f);
     g.setColour (X4LookAndFeel::accent);
@@ -126,33 +96,25 @@ void TrackStrip::paint (juce::Graphics& g)
 
 void TrackStrip::resized()
 {
-    auto r = getLocalBounds().reduced (10, 8);
-    r.removeFromBottom (10);
-    auto top = r.removeFromTop (r.getHeight() / 2).reduced (0, 2);
-    auto bot = r.reduced (0, 2);
+    auto r = getLocalBounds().reduced (10, 6);
+    r.removeFromBottom (9);
+    auto top = r.removeFromTop (r.getHeight() * 11 / 20).reduced (0, 1);
+    auto bot = r.reduced (0, 1);
 
     title.setBounds (top.removeFromLeft (92));
-    longBtn.setBounds (top.removeFromLeft (78));
-    clearBtn.setBounds (top.removeFromRight (70));
-    top.removeFromRight (6);
-    loadBtn.setBounds (top.removeFromRight (70));
-    top.removeFromRight (10);
+    playBtn.setBounds (top.removeFromRight (104));
+    top.removeFromRight (8);
     const int w = top.getWidth() / kScenes;
     for (int k = 0; k < kScenes; ++k)
         scene[k].setBounds (top.removeFromLeft (w).reduced (3, 0));
 
-    playBtn.setBounds (bot.removeFromLeft (110));
+    loadBtn.setBounds (bot.removeFromLeft (70));
+    bot.removeFromLeft (4);
+    clearBtn.setBounds (bot.removeFromLeft (70));
     bot.removeFromLeft (8);
-    loopBtn.setBounds (bot.removeFromLeft (70));
-    stretchBox.setBounds (bot.removeFromLeft (150).reduced (0, 2));
-    bot.removeFromLeft (6);
-    barsBox.setBounds (bot.removeFromLeft (100).reduced (0, 2));
-    bot.removeFromLeft (10);
-    muteBtn.setBounds (bot.removeFromRight (70));
-    const int half = bot.getWidth() / 2;
-    auto pa = bot.removeFromLeft (half);
-    pitchLabel.setBounds (pa.removeFromLeft (44));
-    pitch.setBounds (pa);
+    longBtn.setBounds (bot.removeFromLeft (72));
+    muteBtn.setBounds (bot.removeFromLeft (72));
+    bot.removeFromLeft (8);
     volLabel.setBounds (bot.removeFromLeft (34));
     vol.setBounds (bot);
 }
@@ -161,8 +123,6 @@ void TrackStrip::refresh()
 {
     auto& tr = proc.tracks[t];
     const int cur = tr.cur.load(), pend = tr.pend.load();
-    const int target = proc.targetScene (t);
-    auto& sc = tr.scenes[target];
 
     for (int k = 0; k < kScenes; ++k)
     {
@@ -171,10 +131,8 @@ void TrackStrip::refresh()
         if (scene[k].getButtonText() != txt)
             scene[k].setButtonText (txt);
         scene[k].setToggleState (k == cur, juce::dontSendNotification);
-        scene[k].setColour (juce::TextButton::buttonColourId,
-                            k == pend ? juce::Colour (0xff8a5a1e) : defaultBtn);
-        scene[k].setColour (juce::TextButton::textColourOffId,
-                            s.name.isEmpty() ? juce::Colours::grey : juce::Colours::white);
+        scene[k].setColour (juce::TextButton::buttonColourId, k == pend ? juce::Colour (0xff8a5a1e) : defaultBtn);
+        scene[k].setColour (juce::TextButton::textColourOffId, s.name.isEmpty() ? juce::Colours::grey : juce::Colours::white);
     }
 
     isActive = proc.activeTrack.load() == t;
@@ -196,24 +154,377 @@ void TrackStrip::refresh()
     };
     setToggle (longBtn, tr.longTrack.load());
     setToggle (muteBtn, tr.mute.load());
-    setToggle (loopBtn, sc.loop.load());
-
-    if (stretchBox.getSelectedId() != sc.stretch.load() + 1)
-        stretchBox.setSelectedId (sc.stretch.load() + 1, juce::dontSendNotification);
-    for (int i = 0; i < 5; ++i)
-        if (kBarOptions[i] == sc.bars.load() && barsBox.getSelectedId() != i + 1)
-            barsBox.setSelectedId (i + 1, juce::dontSendNotification);
-    const bool looping = sc.loop.load();
-    stretchBox.setEnabled (looping);
-    barsBox.setEnabled (looping && sc.stretch.load() != StretchOff);
-
-    if ((float) pitch.getValue() != sc.pitch.load())
-        pitch.setValue (sc.pitch.load(), juce::dontSendNotification);
     if ((float) vol.getValue() != tr.volume.load())
         vol.setValue (tr.volume.load(), juce::dontSendNotification);
 
-    prog = tr.progress.load();
+    const float np = tr.progress.load();
+    const bool wasActive = activeShown;
+    activeShown = isActive;
+    if (std::abs (np - prog) > 0.002f || wasActive != isActive)
+    {
+        prog = np;
+        repaint();
+    }
+}
+
+// ------------------------------------------------------------------ WaveformView
+
+void WaveformView::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (juce::Colour (0xff101214));
+    g.fillRoundedRectangle (r, 6.0f);
+
+    auto& tr = proc.tracks[track];
+    auto& sc = tr.scenes[proc.targetScene (track)];
+    const auto data = sc.data;                 // only the message thread replaces this
+    if (data == nullptr || data->peaks.empty())
+    {
+        g.setColour (juce::Colours::grey);
+        g.setFont (juce::FontOptions (15.0f));
+        g.drawText ("No sample in this scene. Use Load on the track strip.", getLocalBounds(), juce::Justification::centred);
+        return;
+    }
+
+    const int bins = (int) data->peaks.size() / 2;
+    const float w = r.getWidth(), h = r.getHeight(), mid = h * 0.5f;
+    const float s0 = sc.start.load(), s1 = sc.end.load();
+    for (int x = 0; x < (int) w; ++x)
+    {
+        const int b0 = juce::jlimit (0, bins - 1, (int) ((juce::int64) x * bins / (int) w));
+        const int b1 = juce::jlimit (b0 + 1, bins, (int) ((juce::int64) (x + 1) * bins / (int) w));
+        float mn = 1.0f, mx = -1.0f;
+        for (int b = b0; b < b1; ++b)
+        {
+            mn = juce::jmin (mn, data->peaks[(size_t) b * 2]);
+            mx = juce::jmax (mx, data->peaks[(size_t) b * 2 + 1]);
+        }
+        const float fx = ((float) x + 0.5f) / w;
+        g.setColour (fx >= s0 && fx <= s1 ? X4LookAndFeel::accent.withAlpha (0.85f) : juce::Colour (0xff4a525c));
+        g.drawVerticalLine (x, mid - mx * mid * 0.95f, mid - mn * mid * 0.95f + 1.0f);
+    }
+
+    if (sc.mode.load() == 1 && sc.slices.load() > 1)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.35f));
+        for (int k = 1; k < sc.slices.load(); ++k)
+            g.drawVerticalLine ((int) ((s0 + (s1 - s0) * (float) k / (float) sc.slices.load()) * w), 0.0f, h);
+    }
+
+    g.setColour (X4LookAndFeel::accent);
+    g.fillRect (s0 * w - 1.5f, 0.0f, 3.0f, h);
+    g.fillRect (s1 * w - 1.5f, 0.0f, 3.0f, h);
+    g.fillRect (s0 * w - 1.5f, 0.0f, 12.0f, 8.0f);
+    g.fillRect (s1 * w - 10.5f, h - 8.0f, 12.0f, 8.0f);
+
+    if (tr.playing.load() && sc.mode.load() == 0)
+    {
+        g.setColour (juce::Colours::white);
+        g.fillRect (tr.progress.load() * w - 1.0f, 0.0f, 2.0f, h);
+    }
+}
+
+void WaveformView::update()
+{
+    auto& tr = proc.tracks[track];
+    const int k = proc.targetScene (track);
+    auto& sc = tr.scenes[k];
+    const bool pl = tr.playing.load() && sc.mode.load() == 0;
+    juce::uint64 sig = (juce::uint64) track * 31u + (juce::uint64) k;
+    auto mix = [&sig] (juce::uint64 v) { sig = sig * 1099511628211ull + v; };
+    mix ((juce::uint64) (sc.start.load() * 10000.0f));
+    mix ((juce::uint64) (sc.end.load() * 10000.0f));
+    mix ((juce::uint64) sc.slices.load());
+    mix ((juce::uint64) sc.mode.load());
+    mix (sc.gen.load());
+    mix ((juce::uint64) (sc.data != nullptr));
+    mix (pl ? (juce::uint64) (tr.progress.load() * (float) juce::jmax (1, getWidth())) + 1u : 0u);
+    if (sig != lastSig)
+    {
+        lastSig = sig;
+        repaint();
+    }
+}
+
+void WaveformView::dragTo (const juce::MouseEvent& e)
+{
+    auto& sc = proc.tracks[track].scenes[proc.targetScene (track)];
+    const float f = juce::jlimit (0.0f, 1.0f, (float) e.x / (float) juce::jmax (1, getWidth()));
+    if (dragging == 1)
+        sc.start = juce::jmin (f, sc.end.load() - 0.01f);
+    else if (dragging == 2)
+        sc.end = juce::jmax (f, sc.start.load() + 0.01f);
     repaint();
+}
+
+void WaveformView::mouseDown (const juce::MouseEvent& e)
+{
+    auto& sc = proc.tracks[track].scenes[proc.targetScene (track)];
+    const float f = (float) e.x / (float) juce::jmax (1, getWidth());
+    dragging = std::abs (f - sc.start.load()) <= std::abs (f - sc.end.load()) ? 1 : 2;   // nearest handle
+    dragTo (e);
+}
+
+void WaveformView::mouseDrag (const juce::MouseEvent& e)
+{
+    dragTo (e);
+}
+
+// ------------------------------------------------------------------ TrackEditor
+
+TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p)
+{
+    addAndMakeVisible (wave);
+    title.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+    regionLabel.setJustificationType (juce::Justification::centredRight);
+    regionLabel.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    addAndMakeVisible (title);
+    addAndMakeVisible (regionLabel);
+
+    static const char* modeNames[3] = { "Loop", "One-shot", "Steps" };
+    for (int i = 0; i < 3; ++i)
+    {
+        modeBtn[i].setButtonText (modeNames[i]);
+        modeBtn[i].setClickingTogglesState (false);
+        modeBtn[i].onClick = [this, i] { setMode (i); };
+        addAndMakeVisible (modeBtn[i]);
+    }
+
+    stretchBox.addItem ("Stretch: Off", 1);
+    stretchBox.addItem ("Varispeed", 2);
+    stretchBox.addItem ("Time-stretch", 3);
+    stretchBox.onChange = [this] { S().stretch = stretchBox.getSelectedId() - 1; };
+    static const int bars[5] = { 1, 2, 4, 8, 16 };
+    for (int i = 0; i < 5; ++i)
+        barsBox.addItem (juce::String (bars[i]) + (bars[i] == 1 ? " bar" : " bars"), i + 1);
+    barsBox.onChange = [this]
+    {
+        const int id = barsBox.getSelectedId();
+        if (id >= 1 && id <= 5)
+            S().bars = bars[id - 1];
+    };
+
+    ftypeBox.addItem ("Low-pass", 1);
+    ftypeBox.addItem ("High-pass", 2);
+    ftypeBox.addItem ("Band-pass", 3);
+    ftypeBox.onChange = [this] { S().ftype = ftypeBox.getSelectedId() - 1; };
+
+    for (int i = 1; i <= 16; ++i)
+        slicesBox.addItem (juce::String (i) + (i == 1 ? " slice" : " slices"), i);
+    slicesBox.onChange = [this] { S().slices = slicesBox.getSelectedId(); };
+    static const char* ratioNames[5] = { "Rate 1/4", "Rate 1/2", "Rate 1x", "Rate 2x", "Rate 4x" };
+    for (int i = 0; i < 5; ++i)
+        ratioBox.addItem (ratioNames[i], i + 1);
+    ratioBox.onChange = [this] { S().ratioIdx = ratioBox.getSelectedId() - 1; };
+    syncBtn.onClick = [this] { S().sync = syncBtn.getToggleState(); };
+
+    for (auto* c : std::initializer_list<juce::Component*> { &stretchBox, &barsBox, &ftypeBox, &slicesBox, &ratioBox, &syncBtn })
+        addAndMakeVisible (*c);
+
+    for (int i = 0; i < 16; ++i)
+    {
+        stepBtn[i].setButtonText (juce::String (i + 1));
+        stepBtn[i].setClickingTogglesState (false);
+        stepBtn[i].onClick = [this, i]
+        {
+            const unsigned m = S().stepMask.load();
+            S().stepMask = m ^ (1u << i);
+        };
+        addAndMakeVisible (stepBtn[i]);
+    }
+
+    setupKnob (pitch, "Pitch", -24, 24, 1, 1.0, [this] (float v) { S().pitch = v; });
+    setupKnob (atk, "Atk", 0.0, 2.0, 0.001, 0.4, [this] (float v) { S().atk = v; });
+    setupKnob (dec, "Dec", 0.005, 5.0, 0.001, 0.4, [this] (float v) { S().dec = v; });
+    setupKnob (sus, "Sus", 0.0, 1.0, 0.01, 1.0, [this] (float v) { S().sus = v; });
+    setupKnob (rel, "Rel", 0.008, 5.0, 0.001, 0.4, [this] (float v) { S().rel = v; });
+    setupKnob (cut, "Cutoff", 0.0, 1.0, 0.001, 1.0, [this] (float v) { S().cut = v; });
+    setupKnob (res, "Res", 0.5, 18.0, 0.1, 0.5, [this] (float v) { S().res = v; });
+    setupKnob (fenv, "Env", 0.0, 1.0, 0.01, 1.0, [this] (float v) { S().fenv = v; });
+    setupKnob (fdec, "EnvDec", 0.02, 3.0, 0.01, 0.5, [this] (float v) { S().fdec = v; });
+    pitch.s.setTextValueSuffix (" st");
+    atk.s.setTextValueSuffix (" s");
+    dec.s.setTextValueSuffix (" s");
+    rel.s.setTextValueSuffix (" s");
+    fdec.s.setTextValueSuffix (" s");
+    cut.s.textFromValueFunction = [] (double v)
+    {
+        const double hz = 20.0 * std::pow (1000.0, v);
+        return hz >= 1000.0 ? juce::String (hz / 1000.0, 1) + " kHz" : juce::String ((int) hz) + " Hz";
+    };
+    cut.s.setDoubleClickReturnValue (true, 1.0);
+    pitch.s.setDoubleClickReturnValue (true, 0.0);
+}
+
+void TrackEditor::setupKnob (Knob& k, const juce::String& name, double lo, double hi, double step, double skew,
+                             std::function<void (float)> onChange)
+{
+    k.l.setText (name, juce::dontSendNotification);
+    k.l.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    k.s.setSliderStyle (juce::Slider::LinearHorizontal);
+    k.s.setNormalisableRange (juce::NormalisableRange<double> (lo, hi, step, skew));
+    k.s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 70, 26);
+    k.s.onValueChange = [&k, onChange] { onChange ((float) k.s.getValue()); };
+    addAndMakeVisible (k.l);
+    addAndMakeVisible (k.s);
+}
+
+Scene& TrackEditor::S()
+{
+    return proc.tracks[trk()].scenes[proc.targetScene (trk())];
+}
+
+void TrackEditor::setMode (int m)
+{
+    auto& tr = proc.tracks[trk()];
+    tr.forceMode = 0;
+    auto& sc = S();
+    sc.mode = m == 2 ? 1 : 0;
+    if (m != 2)
+        sc.loop = (m == 0);
+}
+
+void TrackEditor::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (2.0f);
+    g.setColour (X4LookAndFeel::card);
+    g.fillRoundedRectangle (r, 8.0f);
+}
+
+void TrackEditor::resized()
+{
+    auto r = getLocalBounds().reduced (12, 8);
+
+    auto row = r.removeFromTop (24);
+    regionLabel.setBounds (row.removeFromRight (320));
+    title.setBounds (row);
+    r.removeFromTop (3);
+    wave.setBounds (r.removeFromTop (64));
+    r.removeFromTop (5);
+
+    row = r.removeFromTop (34);
+    for (int i = 0; i < 3; ++i)
+    {
+        modeBtn[i].setBounds (row.removeFromLeft (92).reduced (2, 1));
+    }
+    row.removeFromLeft (10);
+    stretchBox.setBounds (row.removeFromLeft (150).reduced (0, 2));
+    row.removeFromLeft (6);
+    barsBox.setBounds (row.removeFromLeft (96).reduced (0, 2));
+    row.removeFromLeft (14);
+    pitch.l.setBounds (row.removeFromLeft (44));
+    pitch.s.setBounds (row);
+    r.removeFromTop (3);
+
+    auto place = [] (juce::Rectangle<int> area, Knob& k)
+    {
+        k.l.setBounds (area.removeFromLeft (58));
+        k.s.setBounds (area);
+    };
+    row = r.removeFromTop (32);
+    {
+        const int w = row.getWidth() / 4;
+        place (row.removeFromLeft (w), atk);
+        place (row.removeFromLeft (w), dec);
+        place (row.removeFromLeft (w), sus);
+        place (row, rel);
+    }
+    r.removeFromTop (3);
+
+    row = r.removeFromTop (32);
+    ftypeBox.setBounds (row.removeFromLeft (104).reduced (0, 2));
+    row.removeFromLeft (8);
+    {
+        const int w = row.getWidth() / 4;
+        place (row.removeFromLeft (w), cut);
+        place (row.removeFromLeft (w), res);
+        place (row.removeFromLeft (w), fenv);
+        place (row, fdec);
+    }
+    r.removeFromTop (3);
+
+    row = r.removeFromTop (34);
+    auto right = row.removeFromRight (330);
+    slicesBox.setBounds (right.removeFromLeft (110).reduced (2, 2));
+    ratioBox.setBounds (right.removeFromLeft (108).reduced (2, 2));
+    syncBtn.setBounds (right.reduced (2, 2));
+    const int sw = row.getWidth() / 16;
+    for (int i = 0; i < 16; ++i)
+        stepBtn[i].setBounds (row.removeFromLeft (sw).reduced (2, 1));
+}
+
+void TrackEditor::refresh()
+{
+    const int t = trk();
+    auto& tr = proc.tracks[t];
+    const int k = proc.targetScene (t);
+    auto& sc = tr.scenes[k];
+    wave.setTrack (t);
+    wave.update();
+
+    const juce::String ttl = "TRACK " + juce::String (t + 1) + "   SCENE " + juce::String (k + 1)
+                             + (sc.name.isEmpty() ? "" : "   " + sc.name);
+    if (title.getText() != ttl)
+        title.setText (ttl, juce::dontSendNotification);
+
+    const float len = sc.data ? (float) sc.data->buf.getNumSamples() / (float) sc.data->rate : 0.0f;
+    regionLabel.setText (sc.data ? "Region " + juce::String ((int) (sc.start.load() * 100.0f)) + "% to "
+                                       + juce::String ((int) (sc.end.load() * 100.0f)) + "%   ("
+                                       + juce::String (len * (sc.end.load() - sc.start.load()), 2) + " s of "
+                                       + juce::String (len, 1) + " s)"
+                                 : juce::String(),
+                         juce::dontSendNotification);
+
+    const int mode = sc.mode.load() == 1 ? 2 : (sc.loop.load() ? 0 : 1);
+    for (int i = 0; i < 3; ++i)
+        modeBtn[i].setToggleState (i == mode, juce::dontSendNotification);
+
+    const bool looping = mode == 0, steps = mode == 2;
+    stretchBox.setEnabled (looping);
+    barsBox.setEnabled (looping && sc.stretch.load() != StretchOff);
+    slicesBox.setEnabled (steps);
+    ratioBox.setEnabled (steps);
+    syncBtn.setEnabled (steps);
+
+    auto sel = [] (juce::ComboBox& b, int id)
+    {
+        if (b.getSelectedId() != id)
+            b.setSelectedId (id, juce::dontSendNotification);
+    };
+    sel (stretchBox, sc.stretch.load() + 1);
+    static const int bars[5] = { 1, 2, 4, 8, 16 };
+    for (int i = 0; i < 5; ++i)
+        if (bars[i] == sc.bars.load())
+            sel (barsBox, i + 1);
+    sel (ftypeBox, sc.ftype.load() + 1);
+    sel (slicesBox, sc.slices.load());
+    sel (ratioBox, sc.ratioIdx.load() + 1);
+    if (syncBtn.getToggleState() != sc.sync.load())
+        syncBtn.setToggleState (sc.sync.load(), juce::dontSendNotification);
+
+    auto setK = [] (Knob& kn, float v)
+    {
+        if (! kn.s.isMouseButtonDown() && std::abs ((float) kn.s.getValue() - v) > 1.0e-4f)
+            kn.s.setValue (v, juce::dontSendNotification);
+    };
+    setK (pitch, sc.pitch.load());
+    setK (atk, sc.atk.load());
+    setK (dec, sc.dec.load());
+    setK (sus, sc.sus.load());
+    setK (rel, sc.rel.load());
+    setK (cut, sc.cut.load());
+    setK (res, sc.res.load());
+    setK (fenv, sc.fenv.load());
+    setK (fdec, sc.fdec.load());
+
+    const unsigned mask = sc.stepMask.load();
+    const int cur = tr.stepIndex.load();
+    for (int i = 0; i < 16; ++i)
+    {
+        stepBtn[i].setEnabled (steps);
+        stepBtn[i].setToggleState ((mask >> i) & 1u, juce::dontSendNotification);
+        stepBtn[i].setColour (juce::TextButton::buttonColourId, i == cur ? juce::Colour (0xff5a6b7a) : juce::Colour (0xff2c323a));
+    }
 }
 
 // ------------------------------------------------------------------ MidiPanel
@@ -268,7 +579,7 @@ MidiPanel::MidiPanel (X4Processor& p) : proc (p)
 void MidiPanel::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat().reduced (2.0f);
-    g.setColour (juce::Colour (0xf2181b1f));
+    g.setColour (juce::Colour (0xff181b1f));
     g.fillRoundedRectangle (r, 10.0f);
     g.setColour (X4LookAndFeel::accent);
     g.drawRoundedRectangle (r, 10.0f, 2.0f);
@@ -373,7 +684,7 @@ void MidiPanel::refresh()
 
 // ------------------------------------------------------------------ Editor
 
-X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiPanel (p)
+X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiPanel (p), trackEditor (p)
 {
     setLookAndFeel (&laf);
 
@@ -392,6 +703,7 @@ X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiP
         strips[i] = std::make_unique<TrackStrip> (proc, i);
         addAndMakeVisible (*strips[i]);
     }
+    addAndMakeVisible (trackEditor);
 
     bpmLabel.setText ("BPM", juce::dontSendNotification);
     masterLabel.setText ("Master", juce::dontSendNotification);
@@ -426,8 +738,8 @@ X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiP
 
     // Size last: this triggers resized(), which needs every child to exist.
     setResizable (true, true);
-    setResizeLimits (860, 620, 1600, 1000);
-    setSize (1060, 700);
+    setResizeLimits (920, 700, 1700, 1100);
+    setSize (1100, 780);
 
     startTimerHz (30);
 }
@@ -444,7 +756,6 @@ void X4Editor::paint (juce::Graphics& g)
     g.setColour (X4LookAndFeel::accent);
     g.fillRect (0, 0, getWidth(), 4);
 
-    // beat lights
     for (int i = 0; i < 4; ++i)
     {
         auto c = juce::Rectangle<float> (300.0f + (float) i * 22.0f, 24.0f, 14.0f, 14.0f);
@@ -460,6 +771,7 @@ void X4Editor::resized()
 {
     if (strips[kTracks - 1] == nullptr)
         return;
+
     auto r = getLocalBounds().reduced (10, 8);
     r.removeFromTop (4);
 
@@ -481,11 +793,11 @@ void X4Editor::resized()
     statusLabel.setBounds (second.reduced (10, 0));
 
     r.removeFromTop (4);
-    auto status = r;
     midiPanel.setBounds (r);
-    const int h = status.getHeight() / kTracks;
+    trackEditor.setBounds (r.removeFromBottom (268));
+    const int h = r.getHeight() / kTracks;
     for (int i = 0; i < kTracks; ++i)
-        strips[i]->setBounds (status.removeFromTop (h));
+        strips[i]->setBounds (r.removeFromTop (h));
 }
 
 void X4Editor::timerCallback()
@@ -493,8 +805,10 @@ void X4Editor::timerCallback()
     proc.pollLearn();
     if (midiPanel.isVisible())
         midiPanel.refresh();
+
     for (auto& s : strips)
         s->refresh();
+    trackEditor.refresh();
 
     const bool run = proc.isRunning();
     transportBtn.setButtonText (run ? "STOP" : "PLAY");
