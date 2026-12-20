@@ -29,7 +29,9 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - [x] Stage 3a fixes: default stretch = Free play (new samples reset to it), stretch mode changes apply at the
       next bar, out-of-range time-stretch falls back to varispeed (and says so), live "what's engaged"
       readout, ADSR curve + live level meter
-- [ ] Stage 3b: sidechain (duck), reverse, scene copy/paste, instant (non-quantised) hit option
+- [x] Stage 3b: sidechain duck/gate (key track, thresh/amount/attack/release/hold, per scene), reverse
+      (loops, one-shots, steps, time-stretch), scene Copy/Paste (shared sample, counted once in the budget),
+      instant pad hits option (APVTS 'hitnow', in the MIDI panel)
 - [ ] Stage 4a: FX core + bus sends A-D (sliders on MIDI bank 1/2), delay, plate reverb
 - [ ] Stage 4b: chorus/flanger, oversampled distortion, lo-fi
 - [ ] Stage 4c: granular, slicer, tremolo, LFO with targets (MIDI bank 3)
@@ -78,3 +80,15 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - Varispeed (fit) = speed set so the region lasts N bars; pitch follows; re-locks to the grid every N bars.
 - Time-stretch (fit) = pitch kept; only works for fit ratios 0.25x-4x, otherwise falls back to varispeed.
 - Editing happens on the scene shown in the editor panel (the pending scene if you have queued one).
+
+## Stage 3b notes
+- Editor panel has two pages: Sound and Sidechain (the page row is where FX pages will go in stage 4).
+- Sidechain acts on the track's CURRENT scene settings; key level = key track's post-fader output peak.
+  Gain smoothing uses the browser version's mapping (attack 1-100 ms, release 20-800 ms, hold 0-300 ms,
+  threshold -60..0 dB with 3 dB hysteresis). Buses get the same sidechain in stage 4.
+- Reverse: loops/one-shots play the region backwards; steps play slices last-to-first, each reversed.
+  Toggling Rev on a time-stretched loop restarts it at the next bar.
+- Copy/Paste: paste shares the SampleData pointer; memory budget counts each distinct sample once.
+  Paste respects the LONG-track size cap and the 2 GB budget.
+- Instant pad hits: bank 2 always starts right away when the option is on (even with the transport
+  stopped); bank 3 starts right away only if that track is not already playing.

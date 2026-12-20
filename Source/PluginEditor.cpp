@@ -38,8 +38,8 @@ TrackStrip::TrackStrip (X4Processor& p, int idx) : proc (p), t (idx)
     title.setFont (juce::FontOptions (16.0f, juce::Font::bold));
     addMouseListener (this, true);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &title, &longBtn, &muteBtn, &loadBtn, &clearBtn, &playBtn,
-                                                              &vol, &volLabel })
+    for (auto* c : std::initializer_list<juce::Component*> { &title, &longBtn, &muteBtn, &loadBtn, &clearBtn, &copyBtn, &pasteBtn,
+                                                              &playBtn, &vol, &volLabel })
         addAndMakeVisible (*c);
     for (auto& s : scene)
         addAndMakeVisible (s);
@@ -60,6 +60,8 @@ TrackStrip::TrackStrip (X4Processor& p, int idx) : proc (p), t (idx)
     vol.onValueChange = [this] { proc.tracks[t].volume = (float) vol.getValue(); };
 
     clearBtn.onClick = [this] { proc.clearScene (t, proc.targetScene (t)); };
+    copyBtn.onClick = [this] { proc.copyScene (t, proc.targetScene (t)); };
+    pasteBtn.onClick = [this] { proc.pasteScene (t, proc.targetScene (t)); };
     loadBtn.onClick = [this]
     {
         const int k = proc.targetScene (t);
@@ -108,9 +110,13 @@ void TrackStrip::resized()
     for (int k = 0; k < kScenes; ++k)
         scene[k].setBounds (top.removeFromLeft (w).reduced (3, 0));
 
-    loadBtn.setBounds (bot.removeFromLeft (70));
+    loadBtn.setBounds (bot.removeFromLeft (62));
     bot.removeFromLeft (4);
-    clearBtn.setBounds (bot.removeFromLeft (70));
+    clearBtn.setBounds (bot.removeFromLeft (62));
+    bot.removeFromLeft (4);
+    copyBtn.setBounds (bot.removeFromLeft (58));
+    bot.removeFromLeft (4);
+    pasteBtn.setBounds (bot.removeFromLeft (58));
     bot.removeFromLeft (8);
     longBtn.setBounds (bot.removeFromLeft (72));
     muteBtn.setBounds (bot.removeFromLeft (72));
@@ -135,6 +141,7 @@ void TrackStrip::refresh()
         scene[k].setColour (juce::TextButton::textColourOffId, s.name.isEmpty() ? juce::Colours::grey : juce::Colours::white);
     }
 
+    pasteBtn.setEnabled (proc.clipboardFilled());
     isActive = proc.activeTrack.load() == t;
     const int fm = tr.forceMode.load();
     const juce::String flags = juce::String (fm == 1 ? "HIT" : fm == 2 ? "LOOP" : "")
@@ -270,6 +277,23 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
     dragTo (e);
 }
 
+// ------------------------------------------------------------------ ReductionMeter
+
+void ReductionMeter::paint (juce::Graphics& r)
+{
+    auto b = getLocalBounds().toFloat();
+    r.setColour (juce::Colour (0xff101214));
+    r.fillRoundedRectangle (b, 5.0f);
+    const float red = juce::jlimit (0.0f, 1.0f, 1.0f - g);
+    r.setColour (red > 0.01f ? juce::Colour (0xffe8a33a) : juce::Colour (0xff3a424b));
+    r.fillRoundedRectangle (b.withWidth (juce::jmax (0.0f, b.getWidth() * red)), 5.0f);
+    r.setColour (juce::Colours::white);
+    r.setFont (juce::FontOptions (13.0f));
+    const float db = 20.0f * std::log10 (juce::jmax (g, 0.001f));
+    r.drawText (g > 0.995f ? juce::String ("no reduction") : juce::String (db, 1) + " dB", getLocalBounds(),
+                juce::Justification::centred);
+}
+
 // ------------------------------------------------------------------ EnvView
 
 void EnvView::update()
@@ -352,6 +376,34 @@ TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p), envView (p)
     addAndMakeVisible (title);
     addAndMakeVisible (regionLabel);
 
+    static const char* pageNames[2] = { "Sound", "Sidechain" };
+    for (int i = 0; i < 2; ++i)
+    {
+        pageBtn[i].setButtonText (pageNames[i]);
+        pageBtn[i].setClickingTogglesState (false);
+        pageBtn[i].onClick = [this, i] { setPage (i); };
+        addAndMakeVisible (pageBtn[i]);
+    }
+    revBtn.onClick = [this] { S().rev = revBtn.getToggleState(); };
+    addAndMakeVisible (revBtn);
+
+    scKeyBox.addItem ("Key: off", 1);
+    for (int i = 0; i < kTracks; ++i)
+        scKeyBox.addItem ("Key: Track " + juce::String (i + 1), i + 2);
+    scKeyBox.onChange = [this] { S().scKey = scKeyBox.getSelectedId() - 2; };
+    scModeBox.addItem ("Duck", 1);
+    scModeBox.addItem ("Gate", 2);
+    scModeBox.onChange = [this] { S().scMode = scModeBox.getSelectedId() - 1; };
+    scMeterLabel.setText ("Gain reduction", juce::dontSendNotification);
+    scMeterLabel.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    scHint.setText ("Another track (the key) controls this track's level. Duck turns this track down while the key is loud; "
+                    "Gate only lets this track through while the key is loud. Settings are saved per scene.",
+                    juce::dontSendNotification);
+    scHint.setColour (juce::Label::textColourId, juce::Colour (0xff9aa6b2));
+    scHint.setFont (juce::FontOptions (14.0f));
+    for (auto* c : std::initializer_list<juce::Component*> { &scKeyBox, &scModeBox, &scMeter, &scHint, &scMeterLabel })
+        addChildComponent (*c);
+
     static const char* modeNames[3] = { "Loop", "One-shot", "Steps" };
     for (int i = 0; i < 3; ++i)
     {
@@ -413,6 +465,25 @@ TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p), envView (p)
     setupKnob (res, "Res", 0.5, 18.0, 0.1, 0.5, [this] (float v) { S().res = v; });
     setupKnob (fenv, "Env", 0.0, 1.0, 0.01, 1.0, [this] (float v) { S().fenv = v; });
     setupKnob (fdec, "EnvDec", 0.02, 3.0, 0.01, 0.5, [this] (float v) { S().fdec = v; });
+    setupKnob (scTh, "Thresh", 0.0, 1.0, 0.01, 1.0, [this] (float v) { S().scTh = v; });
+    setupKnob (scAm, "Amount", 0.0, 1.0, 0.01, 1.0, [this] (float v) { S().scAm = v; });
+    setupKnob (scAt, "Attack", 0.0, 1.0, 0.01, 1.0, [this] (float v) { S().scAt = v; });
+    setupKnob (scRl, "Release", 0.0, 1.0, 0.01, 1.0, [this] (float v) { S().scRl = v; });
+    setupKnob (scHd, "Hold", 0.0, 1.0, 0.01, 1.0, [this] (float v) { S().scHd = v; });
+    scTh.s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 60.0 - 60.0)) + " dB"; };
+    scAm.s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + " %"; };
+    scAt.s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (1.0 + v * 99.0)) + " ms"; };
+    scRl.s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (20.0 + v * 780.0)) + " ms"; };
+    scHd.s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 300.0)) + " ms"; };
+    for (auto* k : { &scTh, &scAm, &scAt, &scRl, &scHd })
+    {
+        k->s.updateText();
+        k->s.setTextBoxIsEditable (false);
+        k->l.setVisible (false);
+        k->s.setVisible (false);
+    }
+    setPage (0);
+
     pitch.s.setTextValueSuffix (" st");
     atk.s.setTextValueSuffix (" s");
     dec.s.setTextValueSuffix (" s");
@@ -423,6 +494,7 @@ TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p), envView (p)
         const double hz = 20.0 * std::pow (1000.0, v);
         return hz >= 1000.0 ? juce::String (hz / 1000.0, 1) + " kHz" : juce::String ((int) hz) + " Hz";
     };
+    cut.s.updateText();
     cut.s.setDoubleClickReturnValue (true, 1.0);
     pitch.s.setDoubleClickReturnValue (true, 0.0);
 }
@@ -438,6 +510,25 @@ void TrackEditor::setupKnob (Knob& k, const juce::String& name, double lo, doubl
     k.s.onValueChange = [&k, onChange] { onChange ((float) k.s.getValue()); };
     addAndMakeVisible (k.l);
     addAndMakeVisible (k.s);
+}
+
+void TrackEditor::setPage (int p)
+{
+    page = p;
+    const bool p0 = p == 0, p1 = p == 1;
+    for (auto* c : std::initializer_list<juce::Component*> {
+             &modeBtn[0], &modeBtn[1], &modeBtn[2], &stretchBox, &barsBox, &revBtn, &pitch.l, &pitch.s, &envView,
+             &atk.l, &atk.s, &dec.l, &dec.s, &sus.l, &sus.s, &rel.l, &rel.s, &ftypeBox, &cut.l, &cut.s, &res.l, &res.s,
+             &fenv.l, &fenv.s, &fdec.l, &fdec.s, &slicesBox, &ratioBox, &syncBtn })
+        c->setVisible (p0);
+    for (auto& b : stepBtn)
+        b.setVisible (p0);
+    for (auto* c : std::initializer_list<juce::Component*> { &scKeyBox, &scModeBox, &scMeter, &scHint, &scMeterLabel,
+                                                              &scTh.l, &scTh.s, &scAm.l, &scAm.s, &scAt.l, &scAt.s,
+                                                              &scRl.l, &scRl.s, &scHd.l, &scHd.s })
+        c->setVisible (p1);
+    for (int i = 0; i < 2; ++i)
+        pageBtn[i].setToggleState (i == p, juce::dontSendNotification);
 }
 
 Scene& TrackEditor::S()
@@ -467,12 +558,42 @@ void TrackEditor::resized()
     auto r = getLocalBounds().reduced (12, 8);
 
     auto row = r.removeFromTop (24);
-    regionLabel.setBounds (row.removeFromRight (330));
-    title.setBounds (row.removeFromLeft (250));
+    regionLabel.setBounds (row.removeFromRight (300));
+    title.setBounds (row.removeFromLeft (210));
+    pageBtn[0].setBounds (row.removeFromLeft (86).reduced (2, 0));
+    pageBtn[1].setBounds (row.removeFromLeft (100).reduced (2, 0));
     fitLabel.setBounds (row);
     r.removeFromTop (3);
     wave.setBounds (r.removeFromTop (64));
     r.removeFromTop (5);
+
+    {   // sidechain page (shares the area below the waveform with the Sound page)
+        auto pg = r;
+        auto ra = pg.removeFromTop (36);
+        scKeyBox.setBounds (ra.removeFromLeft (160).reduced (0, 2));
+        ra.removeFromLeft (6);
+        scModeBox.setBounds (ra.removeFromLeft (110).reduced (0, 2));
+        ra.removeFromLeft (16);
+        scMeterLabel.setBounds (ra.removeFromLeft (110));
+        scMeter.setBounds (ra.removeFromLeft (360).reduced (0, 4));
+        pg.removeFromTop (6);
+        auto place2 = [] (juce::Rectangle<int> area, Knob& k)
+        {
+            k.l.setBounds (area.removeFromLeft (70));
+            k.s.setBounds (area);
+        };
+        auto rb = pg.removeFromTop (36);
+        place2 (rb.removeFromLeft (rb.getWidth() / 2), scTh);
+        place2 (rb, scAm);
+        pg.removeFromTop (4);
+        auto rc = pg.removeFromTop (36);
+        const int w3 = rc.getWidth() / 3;
+        place2 (rc.removeFromLeft (w3), scAt);
+        place2 (rc.removeFromLeft (w3), scRl);
+        place2 (rc, scHd);
+        pg.removeFromTop (6);
+        scHint.setBounds (pg.removeFromTop (44));
+    }
 
     row = r.removeFromTop (34);
     for (int i = 0; i < 3; ++i)
@@ -483,7 +604,9 @@ void TrackEditor::resized()
     stretchBox.setBounds (row.removeFromLeft (150).reduced (0, 2));
     row.removeFromLeft (6);
     barsBox.setBounds (row.removeFromLeft (96).reduced (0, 2));
-    row.removeFromLeft (14);
+    row.removeFromLeft (8);
+    revBtn.setBounds (row.removeFromLeft (64));
+    row.removeFromLeft (8);
     pitch.l.setBounds (row.removeFromLeft (44));
     pitch.s.setBounds (row);
     r.removeFromTop (3);
@@ -569,6 +692,31 @@ void TrackEditor::refresh()
         else                         fit = "Free play at normal speed";
         if (fitLabel.getText() != fit)
             fitLabel.setText (fit, juce::dontSendNotification);
+    }
+
+    if (revBtn.getToggleState() != sc.rev.load())
+        revBtn.setToggleState (sc.rev.load(), juce::dontSendNotification);
+    {
+        auto selId = [] (juce::ComboBox& b, int id)
+        {
+            if (b.getSelectedId() != id)
+                b.setSelectedId (id, juce::dontSendNotification);
+        };
+        selId (scKeyBox, sc.scKey.load() + 2);
+        selId (scModeBox, sc.scMode.load() + 1);
+        auto setSc = [] (Knob& kn, float v)
+        {
+            if (! kn.s.isMouseButtonDown() && std::abs ((float) kn.s.getValue() - v) > 1.0e-4f)
+                kn.s.setValue (v, juce::dontSendNotification);
+        };
+        setSc (scTh, sc.scTh.load());
+        setSc (scAm, sc.scAm.load());
+        setSc (scAt, sc.scAt.load());
+        setSc (scRl, sc.scRl.load());
+        setSc (scHd, sc.scHd.load());
+        scMeter.set (tr.scReduction.load());
+        const bool hasKey = sc.scKey.load() >= 0 && sc.scKey.load() != t;
+        pageBtn[1].setButtonText (hasKey ? "Sidechain *" : "Sidechain");
     }
 
     const bool looping = mode == 0, steps = mode == 2;
@@ -666,6 +814,8 @@ MidiPanel::MidiPanel (X4Processor& p) : proc (p)
     fadeTime.setTextValueSuffix (" s");
     addAndMakeVisible (fadeTime);
     fadeAtt = std::make_unique<SliderAtt> (proc.apvts, "fadetime", fadeTime);
+    addAndMakeVisible (hitNowBtn);
+    hitNowAtt = std::make_unique<ButtonAtt> (proc.apvts, "hitnow", hitNowBtn);
 }
 
 void MidiPanel::paint (juce::Graphics& g)
@@ -714,6 +864,8 @@ void MidiPanel::resized()
     row = r.removeFromTop (40);
     fadeLabel.setBounds (row.removeFromLeft (90));
     fadeTime.setBounds (row.removeFromLeft (360));
+    row.removeFromLeft (20);
+    hitNowBtn.setBounds (row);
 }
 
 void MidiPanel::shown()

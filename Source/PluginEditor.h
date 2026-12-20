@@ -35,7 +35,8 @@ private:
 
     juce::Label title, volLabel;
     juce::ToggleButton longBtn { "LONG" }, muteBtn { "Mute" };
-    juce::TextButton scene[kScenes], loadBtn { "Load" }, clearBtn { "Clear" }, playBtn { "PLAY" };
+    juce::TextButton scene[kScenes], loadBtn { "Load" }, clearBtn { "Clear" }, copyBtn { "Copy" },
+        pasteBtn { "Paste" }, playBtn { "PLAY" };
     juce::Slider vol;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Colour defaultBtn;
@@ -61,6 +62,16 @@ private:
     X4Processor& proc;
     int track = 0, dragging = 0;
     juce::uint64 lastSig = 0;
+};
+
+// Shows how much the sidechain is currently reducing a track.
+class ReductionMeter : public juce::Component
+{
+public:
+    void set (float gain) { if (std::abs (gain - g) > 0.004f) { g = gain; repaint(); } }
+    void paint (juce::Graphics&) override;
+private:
+    float g = 1.0f;
 };
 
 // ADSR curve of the scene being edited, plus a live level meter.
@@ -103,7 +114,14 @@ private:
     WaveformView wave;
     EnvView envView;
     juce::Label title, regionLabel, fitLabel;
-    juce::TextButton modeBtn[3], stepBtn[16];
+    void setPage (int p);
+    juce::TextButton modeBtn[3], stepBtn[16], pageBtn[2];
+    juce::ToggleButton revBtn { "Rev" };
+    juce::ComboBox scKeyBox, scModeBox;
+    ReductionMeter scMeter;
+    juce::Label scHint, scMeterLabel;
+    Knob scTh, scAm, scAt, scRl, scHd;
+    int page = 0;
     juce::ComboBox stretchBox, barsBox, ftypeBox, slicesBox, ratioBox;
     juce::ToggleButton syncBtn { "Sync" };
     Knob pitch, atk, dec, sus, rel, cut, res, fenv, fdec;
@@ -133,6 +151,9 @@ private:
         learnAll { "Map pads + sliders" }, learnTr { "Learn transport" }, clearBtn { "Clear bank" },
         cancelBtn { "Cancel" }, rescan { "Rescan MIDI" }, closeBtn { "Close" };
     juce::Slider fadeTime;
+    juce::ToggleButton hitNowBtn { "Pad hits start instantly (otherwise on the next bar)" };
+    using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
+    std::unique_ptr<ButtonAtt> hitNowAtt;
     using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
     std::unique_ptr<SliderAtt> fadeAtt;
     juce::String lastMon;

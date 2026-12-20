@@ -43,6 +43,22 @@ struct Scene
     std::atomic<float> atk { 0.0f }, dec { 0.3f }, sus { 1.0f }, rel { 0.05f };
     std::atomic<int> ftype { 0 };          // 0 low-pass, 1 high-pass, 2 band-pass
     std::atomic<float> cut { 1.0f }, res { 0.7f }, fenv { 0.0f }, fdec { 0.3f };
+
+    // stage 3b
+    std::atomic<bool> rev { false };
+    std::atomic<int> scKey { -1 }, scMode { 0 };           // key track (-1 = off), 0 duck / 1 gate
+    std::atomic<float> scTh { 0.35f }, scAm { 0.8f }, scAt { 0.1f }, scRl { 0.35f }, scHd { 0.0f };
+
+    void copyParamsFrom (const Scene& o)
+    {
+        loop = o.loop.load(); stretch = o.stretch.load(); bars = o.bars.load(); pitch = o.pitch.load();
+        mode = o.mode.load(); start = o.start.load(); end = o.end.load(); slices = o.slices.load();
+        ratioIdx = o.ratioIdx.load(); sync = o.sync.load(); stepMask = o.stepMask.load();
+        atk = o.atk.load(); dec = o.dec.load(); sus = o.sus.load(); rel = o.rel.load();
+        ftype = o.ftype.load(); cut = o.cut.load(); res = o.res.load(); fenv = o.fenv.load(); fdec = o.fdec.load();
+        rev = o.rev.load(); scKey = o.scKey.load(); scMode = o.scMode.load(); scTh = o.scTh.load();
+        scAm = o.scAm.load(); scAt = o.scAt.load(); scRl = o.scRl.load(); scHd = o.scHd.load();
+    }
 };
 
 struct Track
@@ -59,6 +75,8 @@ struct Track
     std::atomic<int> engaged { 0 };        // loop voice path: 0 free play, 1 varispeed, 2 time-stretch, 3 stretch out of range
     std::atomic<float> fitRatio { 1.0f };  // source samples per output sample needed to fit the bars
     std::atomic<float> envLevel { 0.0f };  // live envelope level for the UI
+    std::atomic<float> scReduction { 1.0f };   // sidechain gain (1 = untouched)
+    std::atomic<int> startNow { -1 };      // pad request: start this scene immediately
 };
 
 class X4Processor : public juce::AudioProcessor
@@ -99,6 +117,9 @@ public:
     int  targetScene (int t) const;            // scene being edited / about to play
     void loadSceneAsync (int t, int k, const juce::File& file, bool guessBars = true);
     void clearScene (int t, int k);
+    void copyScene (int t, int k);
+    void pasteScene (int t, int k);
+    bool clipboardFilled() const { return clipValid; }
 
     // ---- MIDI mapping (Starry Pad) ----
     struct PadMap { std::atomic<int> n { -1 }, sc { 1 }, row { 4 }; };
@@ -126,6 +147,7 @@ public:
     juce::String describeMapping (int bank) const;
     static const char* controlName (int bank, int k);
     juce::String learnPrompt;               // message thread only
+    juce::int64 uniqueBytes (int skipT = -1, int skipK = -1, const SampleData* extra = nullptr) const;
 
     std::atomic<int> activeTrack { 0 }, viewBank { 0 };
     std::atomic<int> lastMsg { 0 }, pkInfo { 0 };
@@ -180,7 +202,8 @@ private:
         const SampleData* d = nullptr;
         const Scene* sc = nullptr;
         unsigned gen = 0;
-        double pos = 0.0, to = 0.0, rate = 1.0, relStart = 0.0;
+        double pos = 0.0, from = 0.0, span = 0.0, rate = 1.0, relElapsed = 0.0;
+        bool rev = false;
         float relSamples = 1.0f;
         int delay = 0;
         Env env;
@@ -193,7 +216,10 @@ private:
         double pos = 0.0, inPosD = 0.0;
         juce::int64 inPosI = 0;
         float lastVol = 0.0f, lastTranspose = 0.0f, fd = 1.0f;
-        float cutSm = 1.0f, fenvLevel = 0.0f;
+        float cutSm = 1.0f, fenvLevel = 0.0f, scGain = 1.0f;
+        bool scOpen = false, reversed = false;
+        int scSince = 1000000;
+        std::vector<float> rs0, rs1;            // reversed pre-roll for time-stretch
         int startBar = 0, stepBar0 = 0;
         const Scene* scene = nullptr;
         unsigned gen = 0;
@@ -224,7 +250,7 @@ private:
 
     juce::CriticalSection dataLock;
     Voice voices[kTracks];
-    juce::AudioBuffer<float> trackBuf, voiceBuf;
+    juce::AudioBuffer<float> trackBuf, voiceBuf, trkOut;
     juce::SmoothedValue<float> masterGain;
 
     double hostRate = 44100.0;
@@ -236,6 +262,9 @@ private:
     std::atomic<float>* bpmParam = nullptr;
     std::atomic<float>* masterParam = nullptr;
     std::atomic<float>* fadeParam = nullptr;
+    std::atomic<float>* hitNowParam = nullptr;
+    Scene clip;
+    bool clipValid = false;
 
     // ---- MIDI internals ----
     void handleMidi (const juce::MidiMessage& m, juce::int64 t);
