@@ -20,7 +20,10 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - [x] Stage 1: 4 tracks x 4 scenes, internal BPM clock, bar-quantised scene switching,
       loop/one-shot, stretch modes (Off / Varispeed / Time-stretch via Signalsmith Stretch),
       LONG tracks (tracks 1-2 default), 2 GB sample budget + meter, CPU meter, state save
-- [ ] Stage 2: Starry Pad MIDI (learn, 3 banks: rows=tracks, pads=scenes, soft takeover)
+- [x] Stage 2: Starry Pad MIDI: learn pads / sliders+knobs / transport per bank, 3 banks
+      (1 select, 2 hit = play once/stop, 3 loop = play/stop), soft takeover, fade in/out,
+      active-track highlight, MIDI panel. Volume + pitch controls live; start/end, sends,
+      filter, LFO controls can be learned now and go live in later stages.
 - [ ] Stage 2b: sequencer steps mode (host tempo sync in plugin mode)
 - [ ] Stage 3: ADSR, filter, slicing, sidechain
 - [ ] Stage 4: FX, simplest first (filter, EQ, drive, tremolo), then delay,
@@ -39,3 +42,12 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - Memory: 2 GB total, 120 MB/scene normal tracks, 450 MB/scene LONG tracks. Samples held as float.
 - Audio thread: no allocation; sample swaps via shared_ptr under a try-lock.
 - Standalone MIDI input: Options > Audio/MIDI Settings in the app window.
+
+## Stage 2 notes
+- MIDI: standalone opens all MIDI inputs itself (MIDI button > Rescan); duplicates from the
+  wrapper are suppressed (25 ms window). In a plugin host, host MIDI is used.
+- Pads: note = base + row*track + scene*step (learned from 3 pads). Banks have separate maps.
+- Transport buttons (shared by all banks): Play/Stop, Fade in, Fade out (active track, fade time param).
+- Pads/CC act on the ACTIVE track (last pad row hit, or the strip you tapped).
+- Hit/loop banks are quantised to the next bar; no pause/resume yet (stop restarts from the top).
+- Debug log: %TEMP%\x4_ouroboros_log.txt
