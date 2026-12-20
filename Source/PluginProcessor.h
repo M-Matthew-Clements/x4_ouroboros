@@ -30,7 +30,7 @@ struct Scene
     std::atomic<unsigned> gen { 0 };       // bumped whenever data changes
     juce::String name, path;               // message thread only
     std::atomic<bool> loop { true };
-    std::atomic<int> stretch { TimeStretch };
+    std::atomic<int> stretch { StretchOff };       // free play by default
     std::atomic<int> bars { 4 };
     std::atomic<float> pitch { 0.0f };     // semitones
 
@@ -56,6 +56,9 @@ struct Track
     std::atomic<int> forceMode { 0 };      // 0 = scene setting, 1 = hit (one-shot), 2 = loop (set by pads)
     std::atomic<float> fadeTarget { 1.0f };
     std::atomic<int> stepIndex { -1 };     // current step (steps mode), for the UI
+    std::atomic<int> engaged { 0 };        // loop voice path: 0 free play, 1 varispeed, 2 time-stretch, 3 stretch out of range
+    std::atomic<float> fitRatio { 1.0f };  // source samples per output sample needed to fit the bars
+    std::atomic<float> envLevel { 0.0f };  // live envelope level for the UI
 };
 
 class X4Processor : public juce::AudioProcessor
@@ -208,6 +211,7 @@ private:
     void renderShot (Shot& s, float* b0, float* b1, int n);
     void applyFilter (Voice& v, const Scene& sc, float* b0, float* b1, int n);
     static EnvP makeEnvP (const Scene& sc, double sr);
+    bool wantsStretch (Voice& v, const Track& tr, const Scene& sc, const SampleData& d, double barLen);
     static bool effLoop (const Track& tr, const Scene& sc);
     void pickSceneImpl (int t, int k);
     void renderChunk (float* L, float* R, int n, double barLen);

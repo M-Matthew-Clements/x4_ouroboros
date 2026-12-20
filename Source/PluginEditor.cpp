@@ -270,11 +270,82 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
     dragTo (e);
 }
 
+// ------------------------------------------------------------------ EnvView
+
+void EnvView::update()
+{
+    auto& tr = proc.tracks[track];
+    auto& sc = tr.scenes[proc.targetScene (track)];
+    juce::uint64 sig = (juce::uint64) track * 7u + (juce::uint64) proc.targetScene (track);
+    auto mix = [&sig] (float v) { sig = sig * 1099511628211ull + (juce::uint64) (v * 20000.0f); };
+    mix (sc.atk.load()); mix (sc.dec.load()); mix (sc.sus.load()); mix (sc.rel.load());
+    mix (std::floor (tr.envLevel.load() * 40.0f) / 40.0f);
+    if (sig != lastSig)
+    {
+        lastSig = sig;
+        repaint();
+    }
+}
+
+void EnvView::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (juce::Colour (0xff101214));
+    g.fillRoundedRectangle (r, 6.0f);
+
+    auto& tr = proc.tracks[track];
+    auto& sc = tr.scenes[proc.targetScene (track)];
+    const float a = juce::jmax (0.002f, sc.atk.load()), d = juce::jmax (0.005f, sc.dec.load());
+    const float sus = juce::jlimit (0.0f, 1.0f, sc.sus.load()), rl = juce::jmax (0.008f, sc.rel.load());
+    const float hold = 0.3f * (a + d + rl) + 0.05f, total = a + d + hold + rl;
+
+    auto p = r.reduced (8.0f, 7.0f);
+    p.removeFromRight (16.0f);
+    p.removeFromBottom (8.0f);
+    const float x0 = p.getX(), w = p.getWidth(), top = p.getY(), bot = p.getBottom();
+    const float xA = x0 + a / total * w, xD = xA + d / total * w, xS = xD + hold / total * w, xR = xS + rl / total * w;
+    const float ySus = bot - sus * (bot - top);
+
+    juce::Path path;
+    path.startNewSubPath (x0, bot);
+    path.lineTo (xA, top);
+    path.lineTo (xD, ySus);
+    path.lineTo (xS, ySus);
+    path.lineTo (xR, bot);
+
+    juce::Path fill (path);
+    fill.closeSubPath();
+    g.setColour (X4LookAndFeel::accent.withAlpha (0.22f));
+    g.fillPath (fill);
+    g.setColour (X4LookAndFeel::accent);
+    g.strokePath (path, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved));
+
+    g.setColour (juce::Colour (0xff7d8794));
+    g.setFont (juce::FontOptions (11.0f));
+    const float ly = r.getBottom() - 13.0f;
+    g.drawText ("A", (int) ((x0 + xA) * 0.5f - 6), (int) ly, 12, 12, juce::Justification::centred);
+    g.drawText ("D", (int) ((xA + xD) * 0.5f - 6), (int) ly, 12, 12, juce::Justification::centred);
+    g.drawText ("S", (int) ((xD + xS) * 0.5f - 6), (int) ly, 12, 12, juce::Justification::centred);
+    g.drawText ("R", (int) ((xS + xR) * 0.5f - 6), (int) ly, 12, 12, juce::Justification::centred);
+
+    // live level meter
+    auto m = juce::Rectangle<float> (r.getRight() - 15.0f, top, 8.0f, bot - top);
+    g.setColour (juce::Colour (0xff2c323a));
+    g.fillRoundedRectangle (m, 3.0f);
+    const float lvl = juce::jlimit (0.0f, 1.0f, tr.envLevel.load());
+    g.setColour (juce::Colours::white);
+    g.fillRoundedRectangle (m.withTop (m.getBottom() - m.getHeight() * lvl), 3.0f);
+}
+
 // ------------------------------------------------------------------ TrackEditor
 
-TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p)
+TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p), envView (p)
 {
     addAndMakeVisible (wave);
+    addAndMakeVisible (envView);
+    addAndMakeVisible (fitLabel);
+    fitLabel.setJustificationType (juce::Justification::centred);
+    fitLabel.setColour (juce::Label::textColourId, juce::Colour (0xffb8c4d0));
     title.setFont (juce::FontOptions (16.0f, juce::Font::bold));
     regionLabel.setJustificationType (juce::Justification::centredRight);
     regionLabel.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
@@ -290,9 +361,9 @@ TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p)
         addAndMakeVisible (modeBtn[i]);
     }
 
-    stretchBox.addItem ("Stretch: Off", 1);
-    stretchBox.addItem ("Varispeed", 2);
-    stretchBox.addItem ("Time-stretch", 3);
+    stretchBox.addItem ("Free play", 1);
+    stretchBox.addItem ("Varispeed (fit)", 2);
+    stretchBox.addItem ("Time-stretch (fit)", 3);
     stretchBox.onChange = [this] { S().stretch = stretchBox.getSelectedId() - 1; };
     static const int bars[5] = { 1, 2, 4, 8, 16 };
     for (int i = 0; i < 5; ++i)
@@ -396,8 +467,9 @@ void TrackEditor::resized()
     auto r = getLocalBounds().reduced (12, 8);
 
     auto row = r.removeFromTop (24);
-    regionLabel.setBounds (row.removeFromRight (320));
-    title.setBounds (row);
+    regionLabel.setBounds (row.removeFromRight (330));
+    title.setBounds (row.removeFromLeft (250));
+    fitLabel.setBounds (row);
     r.removeFromTop (3);
     wave.setBounds (r.removeFromTop (64));
     r.removeFromTop (5);
@@ -421,7 +493,10 @@ void TrackEditor::resized()
         k.l.setBounds (area.removeFromLeft (58));
         k.s.setBounds (area);
     };
-    row = r.removeFromTop (32);
+    row = r.removeFromTop (58);
+    envView.setBounds (row.removeFromLeft (190));
+    row.removeFromLeft (10);
+    row = row.reduced (0, 13);
     {
         const int w = row.getWidth() / 4;
         place (row.removeFromLeft (w), atk);
@@ -461,6 +536,8 @@ void TrackEditor::refresh()
     auto& sc = tr.scenes[k];
     wave.setTrack (t);
     wave.update();
+    envView.setTrack (t);
+    envView.update();
 
     const juce::String ttl = "TRACK " + juce::String (t + 1) + "   SCENE " + juce::String (k + 1)
                              + (sc.name.isEmpty() ? "" : "   " + sc.name);
@@ -478,6 +555,21 @@ void TrackEditor::refresh()
     const int mode = sc.mode.load() == 1 ? 2 : (sc.loop.load() ? 0 : 1);
     for (int i = 0; i < 3; ++i)
         modeBtn[i].setToggleState (i == mode, juce::dontSendNotification);
+
+    {
+        juce::String fit;
+        const int en = tr.engaged.load();
+        const juce::String sp = juce::String (tr.fitRatio.load(), 2) + "x";
+        if (mode == 2)               fit = tr.playing.load() ? "Steps: slices play at normal speed" : "";
+        else if (mode == 1)          fit = tr.playing.load() ? "One-shot at normal speed" : "";
+        else if (! tr.playing.load()) fit = "";
+        else if (en == 2)            fit = "Time-stretching, source at " + sp + " speed";
+        else if (en == 1)            fit = "Varispeed, source at " + sp + " speed (pitch follows)";
+        else if (en == 3)            fit = "Needs " + sp + " (limit 0.25x to 4x): using varispeed";
+        else                         fit = "Free play at normal speed";
+        if (fitLabel.getText() != fit)
+            fitLabel.setText (fit, juce::dontSendNotification);
+    }
 
     const bool looping = mode == 0, steps = mode == 2;
     stretchBox.setEnabled (looping);
@@ -738,7 +830,7 @@ X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiP
 
     // Size last: this triggers resized(), which needs every child to exist.
     setResizable (true, true);
-    setResizeLimits (920, 700, 1700, 1100);
+    setResizeLimits (920, 740, 1700, 1100);
     setSize (1100, 780);
 
     startTimerHz (30);
@@ -794,7 +886,7 @@ void X4Editor::resized()
 
     r.removeFromTop (4);
     midiPanel.setBounds (r);
-    trackEditor.setBounds (r.removeFromBottom (268));
+    trackEditor.setBounds (r.removeFromBottom (294));
     const int h = r.getHeight() / kTracks;
     for (int i = 0; i < kTracks; ++i)
         strips[i]->setBounds (r.removeFromTop (h));

@@ -26,7 +26,15 @@ Push to GitHub -> Actions builds on Windows -> download artifact
       filter, LFO controls can be learned now and go live in later stages.
 - [x] Stage 3: steps mode (16 steps, slices, rate, sync), region start/end (waveform handles + knobs),
       ADSR on loops and shots, per-track TPT filter (LP/HP/BP) with envelope, active-track editor panel
-- [ ] Stage 3b: sidechain (duck), reverse, scene copy/paste, bar-quantised hit option
+- [x] Stage 3a fixes: default stretch = Free play (new samples reset to it), stretch mode changes apply at the
+      next bar, out-of-range time-stretch falls back to varispeed (and says so), live "what's engaged"
+      readout, ADSR curve + live level meter
+- [ ] Stage 3b: sidechain (duck), reverse, scene copy/paste, instant (non-quantised) hit option
+- [ ] Stage 4a: FX core + bus sends A-D (sliders on MIDI bank 1/2), delay, plate reverb
+- [ ] Stage 4b: chorus/flanger, oversampled distortion, lo-fi
+- [ ] Stage 4c: granular, slicer, tremolo, LFO with targets (MIDI bank 3)
+- [ ] Stage 4d: master EQ, compressor, limiter
+- [ ] Stage 5: resample/record + export, CPU polish, VST3 tempo sync / automation
 - [ ] Stage 4: FX, simplest first (filter, EQ, drive, tremolo), then delay,
       chorus, reverb, lo-fi, granular
 - [ ] Stage 5: touch-friendly UI polish, state save/load, VST3 testing in a DAW
@@ -64,3 +72,9 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - MIDI controls now live: bank 1 knobs = Start / End, bank 2 knob 1 = filter cutoff, knob 2 = resonance.
   Still pending: bus sends A-D (bank 1/2 sliders), LFO (bank 3).
 - Headless test harness lives outside the repo (sanitizer build of the real engine + editor).
+
+## Stretch behaviour (as of 3a)
+- Free play = native speed, loops inside the region, not locked to bars (best for long samples).
+- Varispeed (fit) = speed set so the region lasts N bars; pitch follows; re-locks to the grid every N bars.
+- Time-stretch (fit) = pitch kept; only works for fit ratios 0.25x-4x, otherwise falls back to varispeed.
+- Editing happens on the scene shown in the editor panel (the pending scene if you have queued one).

@@ -262,6 +262,7 @@ void X4Processor::applyLoaded (int t, int k, std::shared_ptr<SampleData> sd, con
     {
     sc.start = 0.0f;
     sc.end = 1.0f;
+    sc.stretch = StretchOff;                // new samples start in free play
     const double barSec = 240.0 / (double) bpmParam->load();
     const double est = ((double) sd->buf.getNumSamples() / sd->rate) / barSec;
     int best = 1;
@@ -459,9 +460,10 @@ void X4Processor::onBar (double barLen)
         }
         v.stepsOn = false;
 
-        if (! v.active || v.stopping || changed || v.scene != &sc || v.gen != sc.gen.load())
-            startVoice (v, tr, sc, barLen);
-        else if (effLoop (tr, sc) && sc.stretch.load() == Varispeed
+        const bool sameScene = v.active && ! v.stopping && ! changed && v.scene == &sc && v.gen == sc.gen.load();
+        if (! sameScene || v.useStretch != wantsStretch (v, tr, sc, *d, barLen))
+            startVoice (v, tr, sc, barLen);        // also re-evaluates stretch vs varispeed vs free play
+        else if (effLoop (tr, sc) && sc.stretch.load() != StretchOff && ! v.useStretch
                  && (barCount - v.startBar) % juce::jmax (1, sc.bars.load()) == 0)
             v.pos = (double) regionOf (sc, d->buf.getNumSamples()).lo;     // re-lock the loop to the grid
     }
@@ -488,28 +490,32 @@ void X4Processor::startVoice (Voice& v, const Track& tr, const Scene& sc, double
     v.useStretch = false;
     v.fenvLevel = 1.0f;
 
-    if (effLoop (tr, sc) && sc.stretch.load() == TimeStretch)
+    if (wantsStretch (v, tr, sc, d, barLen))
     {
         const int rl = reg.hi - reg.lo;
         const double r = (double) rl / ((double) juce::jmax (1, sc.bars.load()) * barLen);
-        if (r >= 0.25 && r <= 4.0)
-        {
-            const float transpose = (float) (d.rate / hostRate * std::pow (2.0, sc.pitch.load() / 12.0));
-            v.stretch.setTransposeFactor (transpose);
-            v.lastTranspose = transpose;
-            const int L = v.stretch.outputSeekLength ((float) r);
-            if (L < rl)
-            {
-                const float* c0 = d.buf.getReadPointer (0) + reg.lo;
-                const float* c1 = d.buf.getNumChannels() > 1 ? d.buf.getReadPointer (1) + reg.lo : c0;
-                const float* src[2] = { c0, c1 };
-                v.stretch.outputSeek (src, L);
-                v.inPosI = L;
-                v.inPosD = (double) L;
-                v.useStretch = true;
-            }
-        }
+        const float transpose = (float) (d.rate / hostRate * std::pow (2.0, sc.pitch.load() / 12.0));
+        v.stretch.setTransposeFactor (transpose);
+        v.lastTranspose = transpose;
+        const int L = v.stretch.outputSeekLength ((float) r);
+        const float* c0 = d.buf.getReadPointer (0) + reg.lo;
+        const float* c1 = d.buf.getNumChannels() > 1 ? d.buf.getReadPointer (1) + reg.lo : c0;
+        const float* src[2] = { c0, c1 };
+        v.stretch.outputSeek (src, L);
+        v.inPosI = L;
+        v.inPosD = (double) L;
+        v.useStretch = true;
     }
+}
+
+bool X4Processor::wantsStretch (Voice& v, const Track& tr, const Scene& sc, const SampleData& d, double barLen)
+{
+    if (! effLoop (tr, sc) || sc.stretch.load() != TimeStretch)
+        return false;
+    const auto reg = regionOf (sc, d.buf.getNumSamples());
+    const int rl = reg.hi - reg.lo;
+    const double r = (double) rl / ((double) juce::jmax (1, sc.bars.load()) * barLen);
+    return r >= 0.25 && r <= 4.0 && v.stretch.outputSeekLength ((float) r) < rl;
 }
 
 void X4Processor::spawnShot (Voice& v, const Scene& sc, const SampleData& d, int slice, int delay)
@@ -665,6 +671,23 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
             }
         }
 
+        {
+            float lvl = v.active ? v.env.level : 0.0f;
+            for (auto& s : v.shots)
+                if (s.active)
+                    lvl = juce::jmax (lvl, s.env.level);
+            tr.envLevel = lvl;
+            if (v.active && v.scene != nullptr && v.scene->data)
+            {
+                const Scene& vs = *v.scene;
+                const bool lp = effLoop (tr, vs);
+                const int stt = vs.stretch.load();
+                const auto reg = regionOf (vs, v.scene->data->buf.getNumSamples());
+                tr.fitRatio = (float) ((double) (reg.hi - reg.lo) / ((double) juce::jmax (1, vs.bars.load()) * barLen));
+                tr.engaged = ! lp || stt == StretchOff ? 0 : v.useStretch ? 2 : stt == TimeStretch ? 3 : 1;
+            }
+        }
+
         // ---- steps scheduler ----
         const bool stepsRun = run && tr.armed.load() && sc.mode.load() == 1 && d != nullptr && v.stepsOn;
         if (stepsRun)
@@ -755,7 +778,7 @@ void X4Processor::renderResample (Voice& v, const SampleData& d, const Scene& sc
     const float* c1 = d.buf.getNumChannels() > 1 ? d.buf.getReadPointer (1) : c0;
 
     double rate = d.rate / hostRate;
-    if (loop && sc.stretch.load() == Varispeed)
+    if (loop && sc.stretch.load() != StretchOff)      // varispeed, or time-stretch that is out of range
         rate = (double) rl / ((double) juce::jmax (1, sc.bars.load()) * barLen);
     rate *= std::pow (2.0, sc.pitch.load() / 12.0);
 
@@ -1371,7 +1394,7 @@ void X4Processor::setStateInformation (const void* data, int sizeInBytes)
                 continue;
             auto& sc = tr.scenes[k];
             sc.loop = se->getIntAttribute ("loop", 1) != 0;
-            sc.stretch = juce::jlimit (0, 2, se->getIntAttribute ("stretch", TimeStretch));
+            sc.stretch = juce::jlimit (0, 2, se->getIntAttribute ("stretch", StretchOff));
             sc.bars = juce::jlimit (1, 16, se->getIntAttribute ("bars", 4));
             sc.pitch = (float) se->getDoubleAttribute ("pitch", 0.0);
             sc.mode = juce::jlimit (0, 1, se->getIntAttribute ("mode", 0));

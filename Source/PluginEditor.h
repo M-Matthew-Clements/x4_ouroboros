@@ -63,6 +63,21 @@ private:
     juce::uint64 lastSig = 0;
 };
 
+// ADSR curve of the scene being edited, plus a live level meter.
+class EnvView : public juce::Component
+{
+public:
+    explicit EnvView (X4Processor& p) : proc (p) {}
+    void setTrack (int t) { track = t; }
+    void update();
+    void paint (juce::Graphics&) override;
+
+private:
+    X4Processor& proc;
+    int track = 0;
+    juce::uint64 lastSig = 0;
+};
+
 // Detail editor for the active track's current scene.
 class TrackEditor : public juce::Component
 {
@@ -86,7 +101,8 @@ private:
 
     X4Processor& proc;
     WaveformView wave;
-    juce::Label title, regionLabel;
+    EnvView envView;
+    juce::Label title, regionLabel, fitLabel;
     juce::TextButton modeBtn[3], stepBtn[16];
     juce::ComboBox stretchBox, barsBox, ftypeBox, slicesBox, ratioBox;
     juce::ToggleButton syncBtn { "Sync" };
