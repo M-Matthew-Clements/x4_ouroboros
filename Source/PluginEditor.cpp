@@ -35,7 +35,8 @@ TrackStrip::TrackStrip (X4Processor& p, int idx) : proc (p), t (idx)
     defaultBtn = juce::Colour (0xff2c323a);
 
     title.setText ("TRACK " + juce::String (t + 1), juce::dontSendNotification);
-    title.setFont (juce::FontOptions (18.0f, juce::Font::bold));
+    title.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+    addMouseListener (this, true);
     addAndMakeVisible (title);
 
     for (auto* c : std::initializer_list<juce::Component*> { &longBtn, &loopBtn, &muteBtn, &loadBtn, &clearBtn, &playBtn,
@@ -74,7 +75,11 @@ TrackStrip::TrackStrip (X4Processor& p, int idx) : proc (p), t (idx)
     muteBtn.onClick = [this] { proc.tracks[t].mute = muteBtn.getToggleState(); };
     vol.onValueChange = [this] { proc.tracks[t].volume = (float) vol.getValue(); };
 
-    loopBtn.onClick = [this] { proc.tracks[t].scenes[proc.targetScene (t)].loop = loopBtn.getToggleState(); };
+    loopBtn.onClick = [this]
+    {
+        proc.tracks[t].forceMode = 0;
+        proc.tracks[t].scenes[proc.targetScene (t)].loop = loopBtn.getToggleState();
+    };
     stretchBox.onChange = [this] { proc.tracks[t].scenes[proc.targetScene (t)].stretch = stretchBox.getSelectedId() - 1; };
     barsBox.onChange = [this]
     {
@@ -107,6 +112,11 @@ void TrackStrip::paint (juce::Graphics& g)
     auto r = getLocalBounds().toFloat().reduced (2.0f);
     g.setColour (X4LookAndFeel::card);
     g.fillRoundedRectangle (r, 8.0f);
+    if (isActive)
+    {
+        g.setColour (X4LookAndFeel::accent.withAlpha (0.8f));
+        g.drawRoundedRectangle (r, 8.0f, 2.0f);
+    }
     auto bar = r.reduced (12.0f, 0.0f).removeFromBottom (10.0f).reduced (0, 3);
     g.setColour (juce::Colour (0xff2c323a));
     g.fillRoundedRectangle (bar, 2.0f);
@@ -167,6 +177,14 @@ void TrackStrip::refresh()
                             s.name.isEmpty() ? juce::Colours::grey : juce::Colours::white);
     }
 
+    isActive = proc.activeTrack.load() == t;
+    const int fm = tr.forceMode.load();
+    const juce::String flags = juce::String (fm == 1 ? "HIT" : fm == 2 ? "LOOP" : "")
+                               + (tr.fadeTarget.load() < 0.5f ? (fm ? " / FADED" : "FADED") : "");
+    const juce::String ttl = "TRACK " + juce::String (t + 1) + (flags.isEmpty() ? "" : "\n" + flags);
+    if (title.getText() != ttl)
+        title.setText (ttl, juce::dontSendNotification);
+
     const bool armed = tr.armed.load(), playing = tr.playing.load();
     playBtn.setButtonText (armed ? (playing ? "PLAYING" : "WAITING") : "PLAY");
     playBtn.setToggleState (armed, juce::dontSendNotification);
@@ -198,9 +216,164 @@ void TrackStrip::refresh()
     repaint();
 }
 
+// ------------------------------------------------------------------ MidiPanel
+
+static const char* kBankInfo[3] = { "Bank 1: select tracks and scenes",
+                                    "Bank 2: select + hit (play once / stop)",
+                                    "Bank 3: select + loop (play / stop)" };
+
+MidiPanel::MidiPanel (X4Processor& p) : proc (p)
+{
+    title.setText ("MIDI  -  Starry Pad", juce::dontSendNotification);
+    title.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+    addAndMakeVisible (title);
+    for (auto* l : { &bankInfo, &prompt, &mapInfo, &monitor, &pickup, &inputs, &fadeLabel })
+    {
+        l->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+        addAndMakeVisible (*l);
+    }
+    prompt.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+    prompt.setColour (juce::Label::textColourId, X4LookAndFeel::accent);
+    mapInfo.setFont (juce::FontOptions (15.0f));
+    mapInfo.setMinimumHorizontalScale (1.0f);
+    pickup.setColour (juce::Label::textColourId, juce::Colours::gold);
+    fadeLabel.setText ("Fade time", juce::dontSendNotification);
+
+    for (int i = 0; i < 3; ++i)
+    {
+        bank[i].setButtonText ("Bank " + juce::String (i + 1));
+        bank[i].setClickingTogglesState (false);
+        bank[i].onClick = [this, i] { selBank = i; refresh(); };
+        addAndMakeVisible (bank[i]);
+    }
+    for (auto* b : { &learnPads, &learnCtl, &learnAll, &learnTr, &clearBtn, &cancelBtn, &rescan, &closeBtn })
+        addAndMakeVisible (*b);
+
+    learnPads.onClick = [this] { proc.startLearn (X4Processor::LearnPads, selBank); };
+    learnCtl.onClick = [this] { proc.startLearn (X4Processor::LearnControls, selBank); };
+    learnAll.onClick = [this] { proc.startLearn (X4Processor::LearnPads, selBank, true); };
+    learnTr.onClick = [this] { proc.startLearn (X4Processor::LearnTransport, selBank); };
+    clearBtn.onClick = [this] { proc.clearBank (selBank); };
+    cancelBtn.onClick = [this] { proc.cancelLearn(); };
+    rescan.onClick = [this] { proc.refreshMidiInputs(); };
+    closeBtn.onClick = [this] { if (onClose) onClose(); };
+
+    fadeTime.setSliderStyle (juce::Slider::LinearHorizontal);
+    fadeTime.setTextBoxStyle (juce::Slider::TextBoxRight, false, 60, 26);
+    fadeTime.setTextValueSuffix (" s");
+    addAndMakeVisible (fadeTime);
+    fadeAtt = std::make_unique<SliderAtt> (proc.apvts, "fadetime", fadeTime);
+}
+
+void MidiPanel::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (2.0f);
+    g.setColour (juce::Colour (0xf2181b1f));
+    g.fillRoundedRectangle (r, 10.0f);
+    g.setColour (X4LookAndFeel::accent);
+    g.drawRoundedRectangle (r, 10.0f, 2.0f);
+}
+
+void MidiPanel::resized()
+{
+    auto r = getLocalBounds().reduced (18, 14);
+    auto row = r.removeFromTop (40);
+    closeBtn.setBounds (row.removeFromRight (100));
+    title.setBounds (row);
+
+    r.removeFromTop (6);
+    row = r.removeFromTop (46);
+    for (int i = 0; i < 3; ++i)
+        bank[i].setBounds (row.removeFromLeft (120).reduced (0, 2).withTrimmedRight (6));
+    bankInfo.setBounds (row.reduced (10, 0));
+
+    r.removeFromTop (6);
+    row = r.removeFromTop (46);
+    const int w = row.getWidth() / 5;
+    learnPads.setBounds (row.removeFromLeft (w).reduced (3, 2));
+    learnCtl.setBounds (row.removeFromLeft (w).reduced (3, 2));
+    learnAll.setBounds (row.removeFromLeft (w).reduced (3, 2));
+    learnTr.setBounds (row.removeFromLeft (w).reduced (3, 2));
+    auto last = row;
+    clearBtn.setBounds (last.removeFromLeft (last.getWidth() / 2).reduced (3, 2));
+    cancelBtn.setBounds (last.reduced (3, 2));
+
+    r.removeFromTop (8);
+    prompt.setBounds (r.removeFromTop (34));
+    mapInfo.setBounds (r.removeFromTop (70));
+    r.removeFromTop (4);
+    monitor.setBounds (r.removeFromTop (26));
+    pickup.setBounds (r.removeFromTop (26));
+    r.removeFromTop (6);
+    row = r.removeFromTop (40);
+    rescan.setBounds (row.removeFromRight (130).reduced (0, 2));
+    inputs.setBounds (row);
+    row = r.removeFromTop (40);
+    fadeLabel.setBounds (row.removeFromLeft (90));
+    fadeTime.setBounds (row.removeFromLeft (360));
+}
+
+void MidiPanel::shown()
+{
+    proc.refreshMidiInputs();
+    refresh();
+}
+
+void MidiPanel::refresh()
+{
+    for (int i = 0; i < 3; ++i)
+    {
+        bank[i].setToggleState (i == selBank, juce::dontSendNotification);
+        bank[i].setColour (juce::TextButton::buttonColourId,
+                           proc.viewBank.load() == i ? juce::Colour (0xff3a4a3a) : juce::Colour (0xff2c323a));
+    }
+    bankInfo.setText (kBankInfo[selBank], juce::dontSendNotification);
+    prompt.setText (proc.learnPrompt, juce::dontSendNotification);
+    mapInfo.setText (proc.describeMapping (selBank), juce::dontSendNotification);
+
+    const bool learning = proc.learnKindUI() != 0;
+    cancelBtn.setEnabled (learning);
+    for (auto* b : { &learnPads, &learnCtl, &learnAll, &learnTr, &clearBtn })
+        b->setEnabled (! learning);
+
+    if (proc.lastMsgSeq.load() != seenMsg)
+    {
+        seenMsg = proc.lastMsgSeq.load();
+        const int m = proc.lastMsg.load();
+        const int st = (m >> 16) & 0xF0, d1 = (m >> 8) & 0x7F, d2 = m & 0x7F;
+        lastMon = st == 0xB0 ? "CC " + juce::String (d1) + " = " + juce::String (d2)
+                : st == 0x90 ? "Note on " + juce::String (d1) + "  velocity " + juce::String (d2)
+                             : "Note off " + juce::String (d1);
+    }
+    monitor.setText ("Last MIDI message: " + (lastMon.isEmpty() ? juce::String ("none yet") : lastMon),
+                     juce::dontSendNotification);
+
+    if (proc.pkInfoSeq.load() != seenPk)
+    {
+        seenPk = proc.pkInfoSeq.load();
+        pkStamp = juce::Time::getApproximateMillisecondCounter();
+    }
+    const int pk = proc.pkInfo.load();
+    if (pk != 0 && juce::Time::getApproximateMillisecondCounter() - pkStamp < 2500)
+    {
+        const int q = (pk >> 24) & 3, k = (pk >> 20) & 15, x = (pk >> 10) & 1023, cur = pk & 1023;
+        pickup.setText (juce::String (X4Processor::controlName (q, k)) + " is at " + juce::String (x)
+                            + "% but the setting is " + juce::String (cur) + "%. Move it to " + juce::String (cur)
+                            + "% to take over.",
+                        juce::dontSendNotification);
+    }
+    else
+        pickup.setText ({}, juce::dontSendNotification);
+
+    const auto names = proc.midiInputNames();
+    inputs.setText (names.isEmpty() ? "MIDI inputs: none found (plug in the controller, then Rescan)"
+                                    : "MIDI inputs: " + names.joinIntoString (", "),
+                    juce::dontSendNotification);
+}
+
 // ------------------------------------------------------------------ Editor
 
-X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p)
+X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiPanel (p)
 {
     setLookAndFeel (&laf);
 
@@ -212,6 +385,7 @@ X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p)
     addAndMakeVisible (cpuLabel);
     addAndMakeVisible (statusLabel);
     addAndMakeVisible (mem);
+    addAndMakeVisible (midiBtn);
 
     for (int i = 0; i < kTracks; ++i)
     {
@@ -231,6 +405,21 @@ X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p)
     master.setTextValueSuffix (" dB");
     bpmAtt = std::make_unique<SliderAtt> (proc.apvts, "bpm", bpm);
     masterAtt = std::make_unique<SliderAtt> (proc.apvts, "master", master);
+
+    addChildComponent (midiPanel);
+    midiPanel.onClose = [this] { midiPanel.setVisible (false); midiBtn.setToggleState (false, juce::dontSendNotification); };
+    midiBtn.onClick = [this]
+    {
+        const bool show = ! midiPanel.isVisible();
+        midiPanel.setVisible (show);
+        midiBtn.setToggleState (show, juce::dontSendNotification);
+        if (show)
+        {
+            midiPanel.toFront (false);
+            midiPanel.shown();
+        }
+    };
+    proc.refreshMidiInputs();
 
     transportBtn.setClickingTogglesState (false);
     transportBtn.onClick = [this] { proc.setRunning (! proc.isRunning()); };
@@ -288,10 +477,12 @@ void X4Editor::resized()
     second.removeFromLeft (6);
     mem.setBounds (second.removeFromLeft (320).reduced (0, 2));
     cpuLabel.setBounds (second.removeFromRight (140));
+    midiBtn.setBounds (second.removeFromRight (90).reduced (0, 1));
     statusLabel.setBounds (second.reduced (10, 0));
 
     r.removeFromTop (4);
     auto status = r;
+    midiPanel.setBounds (r);
     const int h = status.getHeight() / kTracks;
     for (int i = 0; i < kTracks; ++i)
         strips[i]->setBounds (status.removeFromTop (h));
@@ -299,6 +490,9 @@ void X4Editor::resized()
 
 void X4Editor::timerCallback()
 {
+    proc.pollLearn();
+    if (midiPanel.isVisible())
+        midiPanel.refresh();
     for (auto& s : strips)
         s->refresh();
 

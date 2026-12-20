@@ -1,7 +1,11 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_audio_devices/juce_audio_devices.h>
 #include <signalsmith-stretch/signalsmith-stretch.h>
+
+// Writes a line to %TEMP%\x4_ouroboros_log.txt (startup diagnostics).
+void x4Log (const juce::String& message);
 
 constexpr int kTracks = 4;
 constexpr int kScenes = 4;
@@ -35,6 +39,8 @@ struct Track
     std::atomic<bool> playing { false };   // written by audio thread
     std::atomic<float> progress { 0.0f };  // 0..1 through the loop (UI only)
     std::atomic<int> cur { 0 }, pend { -1 };
+    std::atomic<int> forceMode { 0 };      // 0 = scene setting, 1 = hit (one-shot), 2 = loop (set by pads)
+    std::atomic<float> fadeTarget { 1.0f };
 };
 
 class X4Processor : public juce::AudioProcessor
@@ -70,11 +76,42 @@ public:
     // ---- UI-facing API (message thread) ----
     void setRunning (bool r) { running = r; }
     bool isRunning() const { return running.load(); }
-    void toggleArm (int t) { tracks[t].armed = ! tracks[t].armed.load(); }
+    void toggleArm (int t) { tracks[t].forceMode = 0; tracks[t].armed = ! tracks[t].armed.load(); }
     void pickScene (int t, int k);
     int  targetScene (int t) const;            // scene being edited / about to play
     void loadSceneAsync (int t, int k, const juce::File& file, bool guessBars = true);
     void clearScene (int t, int k);
+
+    // ---- MIDI mapping (Starry Pad) ----
+    struct PadMap { std::atomic<int> n { -1 }, sc { 1 }, row { 4 }; };
+    struct MidiMap
+    {
+        PadMap pads[3];
+        std::atomic<int> cc[3][4];
+        std::atomic<int> tr[3];         // note n -> n, controller c -> 1000 + c, unset -> -1
+        MidiMap()
+        {
+            for (auto& a : cc) for (auto& b : a) b = -1;
+            for (auto& t : tr) t = -1;
+        }
+    };
+    enum LearnKind { LearnNone = 0, LearnPads, LearnControls, LearnTransport };
+
+    MidiMap midiMap;
+    void startLearn (int kind, int bank, bool chain = false);
+    void cancelLearn();
+    void pollLearn();                       // call regularly from the message thread
+    void clearBank (int bank);
+    int  learnKindUI() const { return learnKindMsg; }
+    void refreshMidiInputs();               // standalone only: opens every MIDI input
+    juce::StringArray midiInputNames() const;
+    juce::String describeMapping (int bank) const;
+    static const char* controlName (int bank, int k);
+    juce::String learnPrompt;               // message thread only
+
+    std::atomic<int> activeTrack { 0 }, viewBank { 0 };
+    std::atomic<int> lastMsg { 0 }, pkInfo { 0 };
+    std::atomic<juce::uint32> lastMsgSeq { 0 }, pkInfoSeq { 0 };
 
     Track tracks[kTracks];
     juce::AudioProcessorValueTreeState apvts;
@@ -97,7 +134,7 @@ private:
         bool active = false, stopping = false, useStretch = false;
         double pos = 0.0, inPosD = 0.0;
         juce::int64 inPosI = 0;
-        float fade = 0.0f, lastVol = 0.0f, lastTranspose = 0.0f;
+        float fade = 0.0f, lastVol = 0.0f, lastTranspose = 0.0f, fd = 1.0f;
         int startBar = 0;
         const Scene* scene = nullptr;
         unsigned gen = 0;
@@ -107,9 +144,11 @@ private:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void onBar (double barLen);
-    void startVoice (Voice& v, const Scene& sc, double barLen);
+    void startVoice (Voice& v, const Track& tr, const Scene& sc, double barLen);
+    static bool effLoop (const Track& tr, const Scene& sc);
+    void pickSceneImpl (int t, int k);
     void renderChunk (float* L, float* R, int n, double barLen);
-    void renderResample (Voice& v, const SampleData& d, const Scene& sc, float* o0, float* o1, int n,
+    void renderResample (Voice& v, const SampleData& d, const Scene& sc, bool loop, float* o0, float* o1, int n,
                          double barLen, bool& finished);
     void renderStretch (Voice& v, const SampleData& d, const Scene& sc, float* o0, float* o1, int n,
                         double barLen);
@@ -129,9 +168,51 @@ private:
 
     std::atomic<float>* bpmParam = nullptr;
     std::atomic<float>* masterParam = nullptr;
+    std::atomic<float>* fadeParam = nullptr;
+
+    // ---- MIDI internals ----
+    void handleMidi (const juce::MidiMessage& m, juce::int64 t);
+    void padHit (int note);
+    void padAct (int bank, int row, int col);
+    void ccIn (int cc, int value);
+    void transportAction (int k);
+    bool getNorm (int t, int bank, int k, float& out);
+    void setNorm (int t, int bank, int k, float x);
+    bool isDuplicate (juce::uint32 key, juce::int64 t);
+    void learnFeed (int v);
+    void learnFinish();
+
+    struct MidiCb : public juce::MidiInputCallback
+    {
+        explicit MidiCb (X4Processor& o) : owner (o) {}
+        void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override
+        {
+            owner.midiCollector.addMessageToQueue (m);
+        }
+        X4Processor& owner;
+    };
+    juce::MidiMessageCollector midiCollector;
+    MidiCb midiCb { *this };
+    std::vector<std::unique_ptr<juce::MidiInput>> midiIns;
+    juce::MidiBuffer devMidi;
+
+    struct PK { bool init = false, c = false; float last = 0.0f, app = 0.0f; };
+    PK pk[3][4][kTracks];
+    int pkTrack = -1;
+    struct Recent { juce::uint32 key = 0; juce::int64 t = -1000000; };
+    Recent recent[8];
+    int recentPos = 0;
+    juce::int64 absSamples = 0;
+
+    std::atomic<int> learnKind { 0 };
+    juce::AbstractFifo learnFifo { 64 };
+    int learnBuf[64] = {};
+    int learnKindMsg = 0, learnBank = 0, learnCount = 0, learnTmp[4] = {};
+    bool learnChain = false;
 
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
     std::atomic<int> pendingLoads { 0 };
+    std::atomic<bool> loggedFirstBlock { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (X4Processor)
 };
