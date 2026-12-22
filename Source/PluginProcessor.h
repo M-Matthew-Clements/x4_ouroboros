@@ -3,12 +3,14 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <signalsmith-stretch/signalsmith-stretch.h>
+#include "Fx.h"
 
 // Writes a line to %TEMP%\x4_ouroboros_log.txt (startup diagnostics).
 void x4Log (const juce::String& message);
 
 constexpr int kTracks = 4;
 constexpr int kScenes = 4;
+constexpr int kBuses = 4;
 
 enum StretchMode { StretchOff = 0, Varispeed = 1, TimeStretch = 2 };
 
@@ -49,8 +51,12 @@ struct Scene
     std::atomic<int> scKey { -1 }, scMode { 0 };           // key track (-1 = off), 0 duck / 1 gate
     std::atomic<float> scTh { 0.35f }, scAm { 0.8f }, scAt { 0.1f }, scRl { 0.35f }, scHd { 0.0f };
 
+    std::atomic<float> send[kBuses];           // per-scene send levels to buses A-D
+    Scene() { for (auto& s : send) s = 0.0f; }
+
     void copyParamsFrom (const Scene& o)
     {
+        for (int i = 0; i < kBuses; ++i) send[i] = o.send[i].load();
         loop = o.loop.load(); stretch = o.stretch.load(); bars = o.bars.load(); pitch = o.pitch.load();
         mode = o.mode.load(); start = o.start.load(); end = o.end.load(); slices = o.slices.load();
         ratioIdx = o.ratioIdx.load(); sync = o.sync.load(); stepMask = o.stepMask.load();
@@ -59,6 +65,24 @@ struct Scene
         rev = o.rev.load(); scKey = o.scKey.load(); scMode = o.scMode.load(); scTh = o.scTh.load();
         scAm = o.scAm.load(); scAt = o.scAt.load(); scRl = o.scRl.load(); scHd = o.scHd.load();
     }
+};
+
+// One effect in a bus. Parameters are stored in real units (see fx::def).
+struct FxSlot
+{
+    std::atomic<int> type { 0 }, mode { 0 };
+    std::atomic<float> mix { 1.0f };
+    std::atomic<float> p[fx::kMaxParams];
+    FxSlot() { for (auto& a : p) a = 0.0f; }
+};
+
+struct FxBus
+{
+    FxSlot slot[2];                              // effect 1 feeds effect 2
+    std::atomic<float> ret { 0.8f }, lim { 0.0f };
+    std::atomic<int> scKey { -1 }, scMode { 0 };
+    std::atomic<float> scTh { 0.35f }, scAm { 0.8f }, scAt { 0.1f }, scRl { 0.35f }, scHd { 0.0f };
+    std::atomic<float> scReduction { 1.0f };
 };
 
 struct Track
@@ -154,6 +178,8 @@ public:
     std::atomic<juce::uint32> lastMsgSeq { 0 }, pkInfoSeq { 0 };
 
     Track tracks[kTracks];
+    FxBus buses[kBuses];
+    void setFxType (int bus, int slot, int type);     // resets that slot to the effect's defaults
     juce::AudioProcessorValueTreeState apvts;
 
     std::atomic<float> cpuLoad { 0.0f }, barPhase { 0.0f };
@@ -217,6 +243,7 @@ private:
         juce::int64 inPosI = 0;
         float lastVol = 0.0f, lastTranspose = 0.0f, fd = 1.0f;
         float cutSm = 1.0f, fenvLevel = 0.0f, scGain = 1.0f;
+        float sendLast[kBuses] = { 0, 0, 0, 0 };
         bool scOpen = false, reversed = false;
         int scSince = 1000000;
         std::vector<float> rs0, rs1;            // reversed pre-roll for time-stretch
@@ -250,7 +277,19 @@ private:
 
     juce::CriticalSection dataLock;
     Voice voices[kTracks];
-    juce::AudioBuffer<float> trackBuf, voiceBuf, trkOut;
+    juce::AudioBuffer<float> trackBuf, voiceBuf, trkOut, busBuf, fxTmp;
+
+    struct BusState
+    {
+        fx::Instance inst[2];
+        int lastType[2] = { 0, 0 }, quiet[2] = { 0, 0 };
+        bool idle[2] = { true, true };
+        float limGain = 1.0f, limEnv = 0.0f, retLast = 0.8f, scGain = 1.0f;
+        bool scOpen = false;
+        int scSince = 1000000;
+    };
+    BusState busState[kBuses];
+    void renderBuses (float* L, float* R, int n, const float* keyPk);
     juce::SmoothedValue<float> masterGain;
 
     double hostRate = 44100.0;

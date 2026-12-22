@@ -64,6 +64,8 @@ X4Processor::X4Processor()
         v.inBuf.setSize (2, kMaxIn);
     tracks[0].longTrack = true;
     tracks[1].longTrack = true;
+    setFxType (0, 0, fx::Delay);
+    setFxType (1, 0, fx::Reverb);
     x4Log ("processor constructed");
 }
 
@@ -98,6 +100,25 @@ void X4Processor::prepareToPlay (double sampleRate, int)
     trackBuf.setSize (2, kChunk);
     voiceBuf.setSize (2, kChunk);
     trkOut.setSize (2 * kTracks, kChunk);
+    busBuf.setSize (2 * kBuses, kChunk);
+    fxTmp.setSize (2, kChunk);
+    for (auto& bs : busState)
+    {
+        for (auto& inst : bs.inst)
+            inst.prepare (sampleRate);
+        for (int s = 0; s < 2; ++s)
+        {
+            bs.lastType[s] = 0;
+            bs.quiet[s] = 0;
+            bs.idle[s] = true;
+        }
+        bs.limGain = 1.0f;
+        bs.limEnv = 0.0f;
+        bs.retLast = 0.8f;
+        bs.scGain = 1.0f;
+        bs.scOpen = false;
+        bs.scSince = 1000000;
+    }
     midiCollector.reset (sampleRate);
     devMidi.ensureSize (4096);
     masterGain.reset (sampleRate, 0.02);
@@ -724,6 +745,7 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
     float* vb1 = voiceBuf.getWritePointer (1);
     float keyPk[kTracks] = {};
     bool live[kTracks] = {};
+    busBuf.clear();
 
     for (int t = 0; t < kTracks; ++t)
     {
@@ -920,9 +942,15 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
             v.scSince = 1000000;
         }
 
+        float sendNow[kBuses];
+        for (int b = 0; b < kBuses; ++b)
+            sendNow[b] = sc.send[b].load();
+
         if (! live[t])
         {
             v.scGain += (target - v.scGain) * juce::jmin (1.0f, coef * (float) n);
+            for (int b = 0; b < kBuses; ++b)
+                v.sendLast[b] = sendNow[b];
         }
         else
         {
@@ -931,12 +959,163 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
             for (int i = 0; i < n; ++i)
             {
                 v.scGain += (target - v.scGain) * coef;
-                L[i] += o0[i] * v.scGain;
-                R[i] += o1[i] * v.scGain;
+                const float a = o0[i] * v.scGain, b = o1[i] * v.scGain;
+                L[i] += a;
+                R[i] += b;
+                const float fr = (float) (i + 1) / (float) n;
+                for (int bus = 0; bus < kBuses; ++bus)
+                {
+                    const float s = v.sendLast[bus] + (sendNow[bus] - v.sendLast[bus]) * fr;
+                    if (s > 0.0f)
+                    {
+                        busBuf.getWritePointer (2 * bus)[i] += a * s;
+                        busBuf.getWritePointer (2 * bus + 1)[i] += b * s;
+                    }
+                }
             }
+            for (int b = 0; b < kBuses; ++b)
+                v.sendLast[b] = sendNow[b];
         }
         tr.scReduction = v.scGain;
     }
+
+    renderBuses (L, R, n, keyPk);
+}
+
+void X4Processor::renderBuses (float* L, float* R, int n, const float* keyPk)
+{
+    const double bpm = (double) bpmParam->load();
+    float* w0 = fxTmp.getWritePointer (0);
+    float* w1 = fxTmp.getWritePointer (1);
+
+    for (int b = 0; b < kBuses; ++b)
+    {
+        FxBus& bus = buses[b];
+        BusState& st = busState[b];
+        float* a0 = busBuf.getWritePointer (2 * b);
+        float* a1 = busBuf.getWritePointer (2 * b + 1);
+        auto peakOf = [&]
+        {
+            float pk = 0.0f;
+            for (int i = 0; i < n; ++i)
+                pk = juce::jmax (pk, std::abs (a0[i]), std::abs (a1[i]));
+            return pk;
+        };
+        float peak = peakOf();
+
+        for (int s = 0; s < 2; ++s)
+        {
+            FxSlot& sl = bus.slot[s];
+            const int type = sl.type.load();
+            if (type != st.lastType[s])
+            {
+                st.inst[s].reset();
+                st.lastType[s] = type;
+                st.idle[s] = false;
+                st.quiet[s] = 0;
+            }
+            if (type == fx::None)
+                continue;
+            if (st.idle[s] && peak < 1.0e-5f)
+                continue;                                  // asleep: nothing coming in and the tail is gone
+            st.idle[s] = false;
+
+            float pv[fx::kMaxParams];
+            for (int k = 0; k < fx::kMaxParams; ++k)
+                pv[k] = sl.p[k].load();
+            const int mode = sl.mode.load();
+            if (type == fx::Delay)
+                st.inst[s].delay.process (a0, a1, w0, w1, n, mode, pv, bpm);
+            else if (type == fx::Reverb)
+                st.inst[s].reverb.process (a0, a1, w0, w1, n, mode, pv);
+
+            const float mix = juce::jlimit (0.0f, 1.0f, sl.mix.load());
+            float wp = 0.0f;
+            for (int i = 0; i < n; ++i)
+            {
+                wp = juce::jmax (wp, std::abs (w0[i]), std::abs (w1[i]));
+                a0[i] = a0[i] * (1.0f - mix) + w0[i] * mix;
+                a1[i] = a1[i] * (1.0f - mix) + w1[i] * mix;
+            }
+            if (peak < 1.0e-5f && wp < 1.0e-6f)
+            {
+                if (++st.quiet[s] > 20)                    // ~100 ms of silence in and out: put it to sleep
+                {
+                    st.idle[s] = true;
+                    st.inst[s].reset();
+                    st.quiet[s] = 0;
+                }
+            }
+            else
+                st.quiet[s] = 0;
+            peak = peakOf();
+        }
+
+        // limiter: ceiling comes down from -1 dBFS to -19 dBFS as the amount goes up
+        const float lim = bus.lim.load();
+        if (lim > 0.001f)
+        {
+            const float ceilAmp = std::pow (10.0f, (-1.0f - lim * 18.0f) / 20.0f);
+            const float aAtk = 1.0f - std::exp (-1.0f / (float) (0.0005 * hostRate));
+            const float aRel = 1.0f - std::exp (-1.0f / (float) (0.08 * hostRate));
+            for (int i = 0; i < n; ++i)
+            {
+                const float a = juce::jmax (std::abs (a0[i]), std::abs (a1[i]));
+                const float target = a > ceilAmp ? ceilAmp / a : 1.0f;
+                st.limGain += (target - st.limGain) * (target < st.limGain ? aAtk : aRel);
+                a0[i] *= st.limGain;
+                a1[i] *= st.limGain;
+            }
+        }
+        else
+            st.limGain = 1.0f;
+
+        // sidechain on the bus return (same behaviour as on tracks)
+        float target = 1.0f, coef = 1.0f - std::exp (-1.0f / (float) (0.02 * hostRate));
+        const int key = bus.scKey.load();
+        if (key >= 0 && key < kTracks)
+        {
+            const float db = 20.0f * std::log10 (juce::jmax (keyPk[key], 1.0e-6f));
+            const float th = bus.scTh.load() * 60.0f - 60.0f;
+            const bool over = db > (st.scOpen ? th - 3.0f : th);
+            st.scSince = over ? 0 : juce::jmin (st.scSince + n, 1000000);
+            const bool open = over || (double) st.scSince < (double) bus.scHd.load() * 0.3 * hostRate;
+            st.scOpen = open;
+            const float am = bus.scAm.load();
+            target = bus.scMode.load() == 0 ? (open ? 1.0f - am : 1.0f) : (open ? 1.0f : 1.0f - am);
+            const float ms = open ? 1.0f + bus.scAt.load() * 99.0f : 20.0f + bus.scRl.load() * 780.0f;
+            coef = 1.0f - std::exp (-1.0f / (ms / 3000.0f * (float) hostRate));
+        }
+        else
+        {
+            st.scOpen = false;
+            st.scSince = 1000000;
+        }
+
+        const float ret = bus.ret.load();
+        const float r0 = st.retLast;
+        for (int i = 0; i < n; ++i)
+        {
+            st.scGain += (target - st.scGain) * coef;
+            const float g = (r0 + (ret - r0) * (float) (i + 1) / (float) n) * st.scGain;
+            L[i] += a0[i] * g;
+            R[i] += a1[i] * g;
+        }
+        st.retLast = ret;
+        bus.scReduction = st.scGain;
+    }
+}
+
+void X4Processor::setFxType (int b, int s, int type)
+{
+    type = juce::jlimit (0, fx::NumTypes - 1, type);
+    auto& sl = buses[b].slot[s];
+    const auto& d = fx::def (type);
+    for (int k = 0; k < fx::kMaxParams; ++k)
+        sl.p[k] = k < d.numParams ? d.p[k].def : 0.0f;
+    sl.mode = 0;
+    sl.mix = 1.0f;
+    sl.type = type;
 }
 
 void X4Processor::renderResample (Voice& v, const SampleData& d, const Scene& sc, bool loop, float* o0, float* o1,
@@ -1235,6 +1414,7 @@ bool X4Processor::getNorm (int t, int q, int k, float& out)
         out = sc.end.load();
         return true;
     }
+    if ((q == 1 || q == 2) && k < 2) { out = sc.send[(q - 1) * 2 + k].load(); return true; }
     if (q == 1 && k == 2) { out = sc.cut.load(); return true; }
     if (q == 1 && k == 3) { out = juce::jlimit (0.0f, 1.0f, (sc.res.load() - 0.5f) / 17.5f); return true; }
     return false;                                 // sends / LFO arrive with the effects stage
@@ -1251,6 +1431,8 @@ void X4Processor::setNorm (int t, int q, int k, float x)
         else if (k == 2) sc.start = juce::jmin (x, sc.end.load() - 0.01f);
         else             sc.end = juce::jmax (x, sc.start.load() + 0.01f);
     }
+    else if ((q == 1 || q == 2) && k < 2)
+        sc.send[(q - 1) * 2 + k] = x;
     else if (q == 1 && k == 2)
         sc.cut = x;
     else if (q == 1 && k == 3)
@@ -1553,6 +1735,8 @@ void X4Processor::getStateInformation (juce::MemoryBlock& destData)
             se->setAttribute ("fenv", (double) sc.fenv.load());
             se->setAttribute ("fdec", (double) sc.fdec.load());
             se->setAttribute ("rev", (int) sc.rev.load());
+            for (int b = 0; b < kBuses; ++b)
+                se->setAttribute ("send" + juce::String (b), (double) sc.send[b].load());
             se->setAttribute ("sckey", sc.scKey.load());
             se->setAttribute ("scmode", sc.scMode.load());
             se->setAttribute ("scth", (double) sc.scTh.load());
@@ -1562,6 +1746,33 @@ void X4Processor::getStateInformation (juce::MemoryBlock& destData)
             se->setAttribute ("schd", (double) sc.scHd.load());
         }
     }
+    auto* be = xml.createNewChildElement ("Buses");
+    for (int b = 0; b < kBuses; ++b)
+    {
+        auto& bus = buses[b];
+        auto* e = be->createNewChildElement ("Bus");
+        e->setAttribute ("i", b);
+        e->setAttribute ("ret", (double) bus.ret.load());
+        e->setAttribute ("lim", (double) bus.lim.load());
+        e->setAttribute ("sckey", bus.scKey.load());
+        e->setAttribute ("scmode", bus.scMode.load());
+        e->setAttribute ("scth", (double) bus.scTh.load());
+        e->setAttribute ("scam", (double) bus.scAm.load());
+        e->setAttribute ("scat", (double) bus.scAt.load());
+        e->setAttribute ("scrl", (double) bus.scRl.load());
+        e->setAttribute ("schd", (double) bus.scHd.load());
+        for (int s = 0; s < 2; ++s)
+        {
+            auto& sl = bus.slot[s];
+            const juce::String q = "s" + juce::String (s);
+            e->setAttribute (q + "type", sl.type.load());
+            e->setAttribute (q + "mode", sl.mode.load());
+            e->setAttribute (q + "mix", (double) sl.mix.load());
+            for (int k = 0; k < fx::kMaxParams; ++k)
+                e->setAttribute (q + "p" + juce::String (k), (double) sl.p[k].load());
+        }
+    }
+
     auto* me = xml.createNewChildElement ("Midi");
     for (int q = 0; q < 3; ++q)
     {
@@ -1584,6 +1795,35 @@ void X4Processor::setStateInformation (const void* data, int sizeInBytes)
 
     if (auto* a = xml->getChildByName (apvts.state.getType().toString()))
         apvts.replaceState (juce::ValueTree::fromXml (*a));
+
+    if (auto* be = xml->getChildByName ("Buses"))
+        for (auto* e : be->getChildWithTagNameIterator ("Bus"))
+        {
+            const int b = e->getIntAttribute ("i", -1);
+            if (b < 0 || b >= kBuses)
+                continue;
+            auto& bus = buses[b];
+            bus.ret = (float) e->getDoubleAttribute ("ret", 0.8);
+            bus.lim = (float) e->getDoubleAttribute ("lim", 0.0);
+            bus.scKey = juce::jlimit (-1, kTracks - 1, e->getIntAttribute ("sckey", -1));
+            bus.scMode = juce::jlimit (0, 1, e->getIntAttribute ("scmode", 0));
+            bus.scTh = (float) e->getDoubleAttribute ("scth", 0.35);
+            bus.scAm = (float) e->getDoubleAttribute ("scam", 0.8);
+            bus.scAt = (float) e->getDoubleAttribute ("scat", 0.1);
+            bus.scRl = (float) e->getDoubleAttribute ("scrl", 0.35);
+            bus.scHd = (float) e->getDoubleAttribute ("schd", 0.0);
+            for (int s = 0; s < 2; ++s)
+            {
+                auto& sl = bus.slot[s];
+                const juce::String q = "s" + juce::String (s);
+                const int type = juce::jlimit (0, fx::NumTypes - 1, e->getIntAttribute (q + "type", 0));
+                for (int k = 0; k < fx::kMaxParams; ++k)
+                    sl.p[k] = (float) e->getDoubleAttribute (q + "p" + juce::String (k), 0.0);
+                sl.mode = juce::jlimit (0, 3, e->getIntAttribute (q + "mode", 0));
+                sl.mix = (float) e->getDoubleAttribute (q + "mix", 1.0);
+                sl.type = type;
+            }
+        }
 
     if (auto* me = xml->getChildByName ("Midi"))
         for (int q = 0; q < 3; ++q)
@@ -1633,6 +1873,8 @@ void X4Processor::setStateInformation (const void* data, int sizeInBytes)
             sc.fenv = (float) se->getDoubleAttribute ("fenv", 0.0);
             sc.fdec = (float) se->getDoubleAttribute ("fdec", 0.3);
             sc.rev = se->getIntAttribute ("rev", 0) != 0;
+            for (int b = 0; b < kBuses; ++b)
+                sc.send[b] = (float) se->getDoubleAttribute ("send" + juce::String (b), 0.0);
             sc.scKey = juce::jlimit (-1, kTracks - 1, se->getIntAttribute ("sckey", -1));
             sc.scMode = juce::jlimit (0, 1, se->getIntAttribute ("scmode", 0));
             sc.scTh = (float) se->getDoubleAttribute ("scth", 0.35);

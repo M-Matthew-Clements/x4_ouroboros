@@ -115,7 +115,19 @@ private:
     EnvView envView;
     juce::Label title, regionLabel, fitLabel;
     void setPage (int p);
-    juce::TextButton modeBtn[3], stepBtn[16], pageBtn[2];
+    struct ScRefs
+    {
+        std::atomic<int>& key; std::atomic<int>& mode;
+        std::atomic<float>& th; std::atomic<float>& am; std::atomic<float>& at;
+        std::atomic<float>& rl; std::atomic<float>& hd; std::atomic<float>& red;
+    };
+    ScRefs sc();                                  // sidechain settings of the track scene or of the chosen bus
+    void rebuildFx();                             // reconfigure the parameter widgets for the selected effect
+    juce::TextButton busBtn[kBuses], slotBtn[2];
+    juce::ComboBox fxTypeBox, fxModeBox, scTargetBox, fxSel[10];
+    Knob fxMix, fxRet, fxLim, sendK[kBuses], fxPar[10];
+    int fxBus = 0, fxSlot = 0, scTarget = 0, fxShownType = -1, fxShownBus = -1, fxShownSlot = -1;
+    juce::TextButton modeBtn[3], stepBtn[16], pageBtn[3];
     juce::ToggleButton revBtn { "Rev" };
     juce::ComboBox scKeyBox, scModeBox;
     ReductionMeter scMeter;

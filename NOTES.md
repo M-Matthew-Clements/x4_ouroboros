@@ -32,7 +32,9 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - [x] Stage 3b: sidechain duck/gate (key track, thresh/amount/attack/release/hold, per scene), reverse
       (loops, one-shots, steps, time-stretch), scene Copy/Paste (shared sample, counted once in the budget),
       instant pad hits option (APVTS 'hitnow', in the MIDI panel)
-- [ ] Stage 4a: FX core + bus sends A-D (sliders on MIDI bank 1/2), delay, plate reverb
+- [x] Stage 4a: FX core (Source/Fx.h), 4 buses x 2 stacked effects, per-scene sends A-D (MIDI bank 2/3 sliders live),
+      bus limiter / return / sidechain, high-quality delay (stereo, ping-pong, tape, dub, sync, hold) and
+      Dattorro-style reverb (room, hall, plate, bloom), FX page + bus-targeted sidechain page
 - [ ] Stage 4b: chorus/flanger, oversampled distortion, lo-fi
 - [ ] Stage 4c: granular, slicer, tremolo, LFO with targets (MIDI bank 3)
 - [ ] Stage 4d: master EQ, compressor, limiter
@@ -92,3 +94,13 @@ Push to GitHub -> Actions builds on Windows -> download artifact
   Paste respects the LONG-track size cap and the 2 GB budget.
 - Instant pad hits: bank 2 always starts right away when the option is on (even with the transport
   stopped); bank 3 starts right away only if that track is not already playing.
+
+## Stage 4a notes
+- Effects live in Source/Fx.h (plain C++, no JUCE). fx::def(type) holds names, modes and parameter ranges;
+  add a new effect = add a Def + a DSP class + a case in X4Processor::renderBuses + a Type enum entry.
+- Bus slots store parameters in REAL units (ms, Hz, dB...). Switching type resets that slot to defaults.
+- Sends are per SCENE (copied/pasted with the scene) and tap the track after fader and sidechain.
+- Bus slots default to 100% wet (they are send effects). Bus A = delay, bus B = reverb, C/D empty.
+- Idle slots sleep after ~100 ms of silence in and out (zero CPU when a bus is not being used).
+- Reverb decay measured within ~10% of its setting in every mode; delay echoes sample-exact; hold freezes perfectly.
+- Remaining effect types (stage 4b/4c/4d): chorus/flanger, filter, distortion, lo-fi, granular, slicer, tremolo, comp, EQ.
