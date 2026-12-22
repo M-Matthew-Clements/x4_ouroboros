@@ -389,7 +389,7 @@ TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p), envView (p)
     addAndMakeVisible (title);
     addAndMakeVisible (regionLabel);
 
-    static const char* pageNames[3] = { "Sound", "Sidechain", "FX" };
+    static const char* pageNames[3] = { "Sound", "Sidechain", "Sends" };
     for (int i = 0; i < 3; ++i)
     {
         pageBtn[i].setButtonText (pageNames[i]);
@@ -485,55 +485,21 @@ TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p), envView (p)
     scTargetBox.onChange = [this] { scTarget = scTargetBox.getSelectedId() - 1; };
     addChildComponent (scTargetBox);
 
-    // ---- FX page ----
-    for (int b = 0; b < kBuses; ++b)
-    {
-        busBtn[b].setButtonText (busName (b));
-        busBtn[b].setClickingTogglesState (false);
-        busBtn[b].onClick = [this, b] { fxBus = b; };
-        addChildComponent (busBtn[b]);
-    }
-    for (int s = 0; s < 2; ++s)
-    {
-        slotBtn[s].setButtonText ("FX " + juce::String (s + 1));
-        slotBtn[s].setClickingTogglesState (false);
-        slotBtn[s].onClick = [this, s] { fxSlot = s; };
-        addChildComponent (slotBtn[s]);
-    }
-    for (int ty = 0; ty < fx::NumTypes; ++ty)
-        fxTypeBox.addItem (fx::def (ty).name, ty + 1);
-    fxTypeBox.onChange = [this]
-    {
-        const int ty = fxTypeBox.getSelectedId() - 1;
-        if (ty >= 0 && ty != proc.buses[fxBus].slot[fxSlot].type.load())
-            proc.setFxType (fxBus, fxSlot, ty);
-    };
-    fxModeBox.onChange = [this] { proc.buses[fxBus].slot[fxSlot].mode = juce::jmax (0, fxModeBox.getSelectedId() - 1); };
-    addChildComponent (fxTypeBox);
-    addChildComponent (fxModeBox);
-
-    setupKnob (fxMix, "Mix", 0.0, 1.0, 0.01, 1.0, [this] (float v) { proc.buses[fxBus].slot[fxSlot].mix = v; });
-    setupKnob (fxRet, "Return", 0.0, 1.2, 0.01, 1.0, [this] (float v) { proc.buses[fxBus].ret = v; });
-    setupKnob (fxLim, "Limiter", 0.0, 1.0, 0.01, 1.0, [this] (float v) { proc.buses[fxBus].lim = v; });
-    fxMix.s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + " %"; };
-    fxLim.s.textFromValueFunction = [] (double v) { return v < 0.005 ? juce::String ("off") : juce::String (juce::roundToInt (-1.0 - v * 18.0)) + " dB"; };
+    // ---- Sends page (effects themselves live on the FX Buses page) ----
     for (int i = 0; i < kBuses; ++i)
     {
         setupKnob (sendK[i], "Send " + busName (i), 0.0, 1.0, 0.01, 1.0,
                    [this, i] (float v) { S().send[i] = v; });
         sendK[i].s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + " %"; };
+        sendK[i].s.updateText();
+        sendK[i].s.setTextBoxIsEditable (false);
+        sendK[i].s.setDoubleClickReturnValue (true, 0.0);
     }
-    for (int k = 0; k < 10; ++k)
-    {
-        setupKnob (fxPar[k], "", 0.0, 1.0, 0.001, 1.0, [this, k] (float v) { proc.buses[fxBus].slot[fxSlot].p[k] = v; });
-        fxSel[k].onChange = [this, k] { proc.buses[fxBus].slot[fxSlot].p[k] = (float) juce::jmax (0, fxSel[k].getSelectedId() - 1); };
-        addChildComponent (fxSel[k]);
-    }
-    for (auto* kn : { &fxMix, &fxRet, &fxLim, &sendK[0], &sendK[1], &sendK[2], &sendK[3] })
-    {
-        kn->s.updateText();
-        kn->s.setTextBoxIsEditable (false);
-    }
+    sendHint.setText ("How much of this scene goes to each effect bus. Set up the effects themselves on the FX Buses page "
+                      "(button at the top). Sends are saved per scene.", juce::dontSendNotification);
+    sendHint.setColour (juce::Label::textColourId, juce::Colour (0xff9aa6b2));
+    sendHint.setFont (juce::FontOptions (14.0f));
+    addChildComponent (sendHint);
 
     setupKnob (scTh, "Thresh", 0.0, 1.0, 0.01, 1.0, [this] (float v) { sc().th = v; });
     setupKnob (scAm, "Amount", 0.0, 1.0, 0.01, 1.0, [this] (float v) { sc().am = v; });
@@ -593,57 +559,6 @@ TrackEditor::ScRefs TrackEditor::sc()
     return { b.scKey, b.scMode, b.scTh, b.scAm, b.scAt, b.scRl, b.scHd, b.scReduction };
 }
 
-void TrackEditor::rebuildFx()
-{
-    auto& sl = proc.buses[fxBus].slot[fxSlot];
-    const int type = sl.type.load();
-    const auto& d = fx::def (type);
-    fxShownType = type;
-    fxShownBus = fxBus;
-    fxShownSlot = fxSlot;
-
-    fxModeBox.clear (juce::dontSendNotification);
-    const auto modes = juce::StringArray::fromTokens (d.modes, "|", "");
-    for (int i = 0; i < modes.size(); ++i)
-        fxModeBox.addItem (modes[i], i + 1);
-    fxModeBox.setEnabled (modes.size() > 0);
-    fxMix.s.setEnabled (type != fx::None);
-
-    for (int k = 0; k < 10; ++k)
-    {
-        const bool used = k < d.numParams;
-        const bool select = used && d.p[k].opts != nullptr;
-        fxPar[k].l.setVisible (used && page == 2);
-        fxPar[k].s.setVisible (used && ! select && page == 2);
-        fxSel[k].setVisible (select && page == 2);
-        if (! used)
-            continue;
-        const auto& pd = d.p[k];
-        fxPar[k].l.setText (pd.label, juce::dontSendNotification);
-        if (select)
-        {
-            fxSel[k].clear (juce::dontSendNotification);
-            const auto opts = juce::StringArray::fromTokens (pd.opts, "|", "");
-            for (int i = 0; i < opts.size(); ++i)
-                fxSel[k].addItem (opts[i], i + 1);
-        }
-        else
-        {
-            auto& s = fxPar[k].s;
-            s.setRange (pd.lo, pd.hi, 0.0);
-            if (pd.log)
-                s.setSkewFactorFromMidPoint (std::sqrt ((double) pd.lo * (double) pd.hi));
-            else
-                s.setSkewFactor (1.0);
-            const fx::ParamDef pdc = pd;
-            s.textFromValueFunction = [pdc] (double v) { return fmtFx (pdc, v); };
-            s.setTextBoxIsEditable (false);
-            s.setDoubleClickReturnValue (true, pd.def);
-            s.updateText();
-        }
-    }
-}
-
 void TrackEditor::setPage (int p)
 {
     page = p;
@@ -655,26 +570,12 @@ void TrackEditor::setPage (int p)
         c->setVisible (p0);
     for (auto& b : stepBtn)
         b.setVisible (p0);
-    for (auto* c : std::initializer_list<juce::Component*> { &fxTypeBox, &fxModeBox, &fxMix.l, &fxMix.s, &fxRet.l, &fxRet.s,
-                                                              &fxLim.l, &fxLim.s })
-        c->setVisible (p2);
     for (int b = 0; b < kBuses; ++b)
     {
-        busBtn[b].setVisible (p2);
         sendK[b].l.setVisible (p2);
         sendK[b].s.setVisible (p2);
     }
-    for (auto& s : slotBtn)
-        s.setVisible (p2);
-    if (p2)
-        fxShownType = -1;                                  // force the parameter widgets to be rebuilt
-    else
-        for (int k = 0; k < 10; ++k)
-        {
-            fxPar[k].l.setVisible (false);
-            fxPar[k].s.setVisible (false);
-            fxSel[k].setVisible (false);
-        }
+    sendHint.setVisible (p2);
     scTargetBox.setVisible (p1);
     for (auto* c : std::initializer_list<juce::Component*> { &scKeyBox, &scModeBox, &scMeter, &scHint, &scMeterLabel,
                                                               &scTh.l, &scTh.s, &scAm.l, &scAm.s, &scAt.l, &scAt.s,
@@ -715,7 +616,7 @@ void TrackEditor::resized()
     title.setBounds (row.removeFromLeft (210));
     pageBtn[0].setBounds (row.removeFromLeft (76).reduced (2, 0));
     pageBtn[1].setBounds (row.removeFromLeft (98).reduced (2, 0));
-    pageBtn[2].setBounds (row.removeFromLeft (56).reduced (2, 0));
+    pageBtn[2].setBounds (row.removeFromLeft (76).reduced (2, 0));
     fitLabel.setBounds (row);
     r.removeFromTop (3);
     wave.setBounds (r.removeFromTop (64));
@@ -751,52 +652,23 @@ void TrackEditor::resized()
         scHint.setBounds (pg.removeFromTop (44));
     }
 
-    {   // FX page
+    {   // Sends page
         auto pg = r;
-        auto ra = pg.removeFromTop (34);
-        for (int b = 0; b < kBuses; ++b)
-            busBtn[b].setBounds (ra.removeFromLeft (50).reduced (2, 1));
-        ra.removeFromLeft (10);
-        for (int s = 0; s < 2; ++s)
-            slotBtn[s].setBounds (ra.removeFromLeft (64).reduced (2, 1));
-        ra.removeFromLeft (12);
-        fxTypeBox.setBounds (ra.removeFromLeft (150).reduced (0, 2));
-        ra.removeFromLeft (6);
-        fxModeBox.setBounds (ra.removeFromLeft (118).reduced (0, 2));
-        ra.removeFromLeft (12);
-        fxMix.l.setBounds (ra.removeFromLeft (40));
-        fxMix.s.setBounds (ra);
-        pg.removeFromTop (3);
-        auto placeFx = [] (juce::Rectangle<int> area, Knob& k, juce::ComboBox& cbx)
-        {
-            k.l.setBounds (area.removeFromLeft (92));
-            k.s.setBounds (area);
-            cbx.setBounds (k.s.getBounds().reduced (0, 2));
-        };
+        pg.removeFromTop (8);
         for (int rowIdx = 0; rowIdx < 2; ++rowIdx)
         {
-            auto rr = pg.removeFromTop (31);
-            const int w5 = rr.getWidth() / 5;
-            for (int c = 0; c < 5; ++c)
-                placeFx (rr.removeFromLeft (w5), fxPar[rowIdx * 5 + c], fxSel[rowIdx * 5 + c]);
+            auto rr = pg.removeFromTop (44);
+            const int w2 = rr.getWidth() / 2;
+            for (int c = 0; c < 2; ++c)
+            {
+                auto a = rr.removeFromLeft (w2).reduced (6, 0);
+                auto& k = sendK[rowIdx * 2 + c];
+                k.l.setBounds (a.removeFromLeft (80));
+                k.s.setBounds (a);
+            }
         }
-        pg.removeFromTop (3);
-        auto rb = pg.removeFromTop (31);
-        const int w2 = rb.getWidth() / 2;
-        {
-            auto a = rb.removeFromLeft (w2);
-            fxRet.l.setBounds (a.removeFromLeft (92)); fxRet.s.setBounds (a);
-            fxLim.l.setBounds (rb.removeFromLeft (92)); fxLim.s.setBounds (rb);
-        }
-        pg.removeFromTop (3);
-        auto rc = pg.removeFromTop (31);
-        const int w4 = rc.getWidth() / 4;
-        for (int i = 0; i < kBuses; ++i)
-        {
-            auto a = rc.removeFromLeft (w4);
-            sendK[i].l.setBounds (a.removeFromLeft (70));
-            sendK[i].s.setBounds (a);
-        }
+        pg.removeFromTop (8);
+        sendHint.setBounds (pg.removeFromTop (44));
     }
 
     row = r.removeFromTop (34);
@@ -901,13 +773,8 @@ void TrackEditor::refresh()
     if (revBtn.getToggleState() != sc.rev.load())
         revBtn.setToggleState (sc.rev.load(), juce::dontSendNotification);
     {
-        auto selId = [] (juce::ComboBox& b, int id)
-        {
-            if (b.getSelectedId() != id)
-                b.setSelectedId (id, juce::dontSendNotification);
-        };
-        if (scTargetBox.getSelectedId() != scTarget + 1)
-            scTargetBox.setSelectedId (scTarget + 1, juce::dontSendNotification);
+        auto selId = [this] (juce::ComboBox& b, int id) { comboSync.set (b, id); };
+        selId (scTargetBox, scTarget + 1);
         auto scr = this->sc();
         selId (scKeyBox, scr.key.load() + 2);
         selId (scModeBox, scr.mode.load() + 1);
@@ -937,39 +804,9 @@ void TrackEditor::refresh()
 
     if (page == 2)
     {
-        for (int b = 0; b < kBuses; ++b)
-            busBtn[b].setToggleState (b == fxBus, juce::dontSendNotification);
-        for (int s = 0; s < 2; ++s)
-            slotBtn[s].setToggleState (s == fxSlot, juce::dontSendNotification);
-        auto& sl = proc.buses[fxBus].slot[fxSlot];
-        const int type = sl.type.load();
-        if (type != fxShownType || fxBus != fxShownBus || fxSlot != fxShownSlot)
-            rebuildFx();
-        if (fxTypeBox.getSelectedId() != type + 1)
-            fxTypeBox.setSelectedId (type + 1, juce::dontSendNotification);
-        if (fxModeBox.getSelectedId() != sl.mode.load() + 1)
-            fxModeBox.setSelectedId (sl.mode.load() + 1, juce::dontSendNotification);
-        auto setF = [] (Knob& kn, float v)
-        {
-            if (! kn.s.isMouseButtonDown() && std::abs ((float) kn.s.getValue() - v) > 1.0e-4f)
-                kn.s.setValue (v, juce::dontSendNotification);
-        };
-        setF (fxMix, sl.mix.load());
-        setF (fxRet, proc.buses[fxBus].ret.load());
-        setF (fxLim, proc.buses[fxBus].lim.load());
         for (int i = 0; i < kBuses; ++i)
-            setF (sendK[i], sc.send[i].load());
-        const auto& d = fx::def (type);
-        for (int k = 0; k < d.numParams && k < 10; ++k)
-        {
-            if (d.p[k].opts != nullptr)
-            {
-                if (fxSel[k].getSelectedId() != juce::roundToInt (sl.p[k].load()) + 1)
-                    fxSel[k].setSelectedId (juce::roundToInt (sl.p[k].load()) + 1, juce::dontSendNotification);
-            }
-            else
-                setF (fxPar[k], sl.p[k].load());
-        }
+            if (! sendK[i].s.isMouseButtonDown() && std::abs ((float) sendK[i].s.getValue() - sc.send[i].load()) > 1.0e-4f)
+                sendK[i].s.setValue (sc.send[i].load(), juce::dontSendNotification);
     }
 
     const bool looping = mode == 0, steps = mode == 2;
@@ -979,11 +816,7 @@ void TrackEditor::refresh()
     ratioBox.setEnabled (steps);
     syncBtn.setEnabled (steps);
 
-    auto sel = [] (juce::ComboBox& b, int id)
-    {
-        if (b.getSelectedId() != id)
-            b.setSelectedId (id, juce::dontSendNotification);
-    };
+    auto sel = [this] (juce::ComboBox& b, int id) { comboSync.set (b, id); };
     sel (stretchBox, sc.stretch.load() + 1);
     static const int bars[5] = { 1, 2, 4, 8, 16 };
     for (int i = 0; i < 5; ++i)
@@ -1017,6 +850,224 @@ void TrackEditor::refresh()
         stepBtn[i].setEnabled (steps);
         stepBtn[i].setToggleState ((mask >> i) & 1u, juce::dontSendNotification);
         stepBtn[i].setColour (juce::TextButton::buttonColourId, i == cur ? juce::Colour (0xff5a6b7a) : juce::Colour (0xff2c323a));
+    }
+}
+
+// ------------------------------------------------------------------ FxPage
+
+FxPage::FxPage (X4Processor& p) : proc (p)
+{
+    for (int b = 0; b < kBuses; ++b)
+    {
+        busBtn[b].setButtonText ("BUS " + busName (b));
+        busBtn[b].setClickingTogglesState (false);
+        busBtn[b].onClick = [this, b] { bus = b; };
+        addAndMakeVisible (busBtn[b]);
+    }
+    setupKnob (ret, "Return", 0.0, 1.2, [this] (float v) { proc.buses[bus].ret = v; });
+    setupKnob (lim, "Limiter", 0.0, 1.0, [this] (float v) { proc.buses[bus].lim = v; });
+    ret.s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + " %"; };
+    lim.s.textFromValueFunction = [] (double v) { return v < 0.005 ? juce::String ("off") : juce::String (juce::roundToInt (-1.0 - v * 18.0)) + " dB"; };
+    for (auto* k : { &ret, &lim })
+    {
+        k->s.updateText();
+        k->s.setTextBoxIsEditable (false);
+    }
+
+    for (int s = 0; s < 2; ++s)
+    {
+        auto& u = ui[s];
+        u.title.setText ("EFFECT " + juce::String (s + 1) + (s == 0 ? "  (feeds effect 2)" : ""), juce::dontSendNotification);
+        u.title.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+        addAndMakeVisible (u.title);
+        for (int ty = 0; ty < fx::NumTypes; ++ty)
+            u.type.addItem (fx::def (ty).name, ty + 1);
+        u.type.onChange = [this, s]
+        {
+            const int ty = ui[s].type.getSelectedId() - 1;
+            if (ty >= 0 && ty != proc.buses[bus].slot[s].type.load())
+                proc.setFxType (bus, s, ty);
+        };
+        u.mode.onChange = [this, s] { proc.buses[bus].slot[s].mode = juce::jmax (0, ui[s].mode.getSelectedId() - 1); };
+        addAndMakeVisible (u.type);
+        addAndMakeVisible (u.mode);
+        setupKnob (u.mix, "Mix", 0.0, 1.0, [this, s] (float v) { proc.buses[bus].slot[s].mix = v; });
+        u.mix.s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + " %"; };
+        u.mix.s.updateText();
+        u.mix.s.setTextBoxIsEditable (false);
+        for (int k = 0; k < fx::kMaxParams; ++k)
+        {
+            setupKnob (u.par[k], "", 0.0, 1.0, [this, s, k] (float v) { proc.buses[bus].slot[s].p[k] = v; });
+            u.sel[k].onChange = [this, s, k]
+            {
+                proc.buses[bus].slot[s].p[k] = (float) juce::jmax (0, ui[s].sel[k].getSelectedId() - 1);
+            };
+            addChildComponent (u.sel[k]);
+        }
+    }
+    resized();
+}
+
+void FxPage::setupKnob (Knob& k, const juce::String& name, double lo, double hi, std::function<void (float)> onChange)
+{
+    k.l.setText (name, juce::dontSendNotification);
+    k.l.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    k.s.setSliderStyle (juce::Slider::LinearHorizontal);
+    k.s.setRange (lo, hi, 0.0);
+    k.s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 78, 26);
+    k.s.onValueChange = [&k, onChange] { onChange ((float) k.s.getValue()); };
+    addAndMakeVisible (k.l);
+    addAndMakeVisible (k.s);
+}
+
+void FxPage::rebuild (int s)
+{
+    auto& u = ui[s];
+    auto& sl = proc.buses[bus].slot[s];
+    const int type = sl.type.load();
+    const auto& d = fx::def (type);
+    u.shownType = type;
+    u.shownBus = bus;
+
+    comboSync.forget (u.mode);
+    u.mode.clear (juce::dontSendNotification);
+    const auto modes = juce::StringArray::fromTokens (d.modes, "|", "");
+    for (int i = 0; i < modes.size(); ++i)
+        u.mode.addItem (modes[i], i + 1);
+    u.mode.setEnabled (modes.size() > 0);
+    u.mix.s.setEnabled (type != fx::None);
+
+    for (int k = 0; k < fx::kMaxParams; ++k)
+    {
+        const bool used = k < d.numParams;
+        const bool select = used && d.p[k].opts != nullptr;
+        u.par[k].l.setVisible (used);
+        u.par[k].s.setVisible (used && ! select);
+        u.sel[k].setVisible (select);
+        comboSync.forget (u.sel[k]);
+        if (! used)
+            continue;
+        const auto& pd = d.p[k];
+        u.par[k].l.setText (pd.label, juce::dontSendNotification);
+        if (select)
+        {
+            u.sel[k].clear (juce::dontSendNotification);
+            const auto opts = juce::StringArray::fromTokens (pd.opts, "|", "");
+            for (int i = 0; i < opts.size(); ++i)
+                u.sel[k].addItem (opts[i], i + 1);
+        }
+        else
+        {
+            auto& sd = u.par[k].s;
+            sd.setRange (pd.lo, pd.hi, 0.0);
+            if (pd.log)
+                sd.setSkewFactorFromMidPoint (std::sqrt ((double) pd.lo * (double) pd.hi));
+            else
+                sd.setSkewFactor (1.0);
+            const fx::ParamDef pdc = pd;
+            sd.textFromValueFunction = [pdc] (double v) { return fmtFx (pdc, v); };
+            sd.setTextBoxIsEditable (false);
+            sd.setDoubleClickReturnValue (true, pd.def);
+            sd.updateText();
+        }
+    }
+    layoutSlot (s, slotArea[s]);
+}
+
+void FxPage::paint (juce::Graphics& g)
+{
+    g.setColour (X4LookAndFeel::card);
+    g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 8.0f);
+    for (int s = 0; s < 2; ++s)
+    {
+        g.setColour (juce::Colour (0xff262b32));
+        g.fillRoundedRectangle (slotArea[s].toFloat(), 6.0f);
+    }
+}
+
+void FxPage::layoutSlot (int s, juce::Rectangle<int> area)
+{
+    auto& u = ui[s];
+    auto r = area.reduced (10, 6);
+    auto head = r.removeFromTop (34);
+    u.title.setBounds (head.removeFromLeft (230));
+    u.type.setBounds (head.removeFromLeft (150).reduced (0, 3));
+    head.removeFromLeft (8);
+    u.mode.setBounds (head.removeFromLeft (150).reduced (0, 3));
+    head.removeFromLeft (20);
+    u.mix.l.setBounds (head.removeFromLeft (44));
+    u.mix.s.setBounds (head.removeFromLeft (juce::jmin (330, head.getWidth())));
+    r.removeFromTop (4);
+
+    const auto& d = fx::def (proc.buses[bus].slot[s].type.load());
+    const int n = juce::jmax (1, d.numParams);
+    const int cols = 3, rows = (n + cols - 1) / cols;
+    const int rh = juce::jmin (44, r.getHeight() / juce::jmax (1, rows));
+    const int cw = r.getWidth() / cols;
+    for (int k = 0; k < fx::kMaxParams; ++k)
+    {
+        // fill column by column so related controls stay together
+        const int col = k / rows, row = k % rows;
+        auto cell = juce::Rectangle<int> (r.getX() + col * cw, r.getY() + row * rh, cw, rh).reduced (6, 2);
+        u.par[k].l.setBounds (cell.removeFromLeft (112));
+        u.par[k].s.setBounds (cell);
+        u.sel[k].setBounds (cell.reduced (0, 3).withWidth (juce::jmin (cell.getWidth(), 170)));
+    }
+}
+
+void FxPage::resized()
+{
+    auto r = getLocalBounds().reduced (10, 8);
+    auto top = r.removeFromTop (36);
+    for (int b = 0; b < kBuses; ++b)
+        busBtn[b].setBounds (top.removeFromLeft (84).reduced (2, 1));
+    top.removeFromLeft (24);
+    ret.l.setBounds (top.removeFromLeft (60));
+    ret.s.setBounds (top.removeFromLeft (230));
+    top.removeFromLeft (20);
+    lim.l.setBounds (top.removeFromLeft (60));
+    lim.s.setBounds (top.removeFromLeft (230));
+    r.removeFromTop (6);
+    const int h = (r.getHeight() - 8) / 2;
+    slotArea[0] = r.removeFromTop (h);
+    r.removeFromTop (8);
+    slotArea[1] = r.removeFromTop (h);
+    for (int s = 0; s < 2; ++s)
+        layoutSlot (s, slotArea[s]);
+}
+
+void FxPage::refresh()
+{
+    for (int b = 0; b < kBuses; ++b)
+        busBtn[b].setToggleState (b == bus, juce::dontSendNotification);
+    auto setF = [] (Knob& kn, float v)
+    {
+        if (! kn.s.isMouseButtonDown() && std::abs ((float) kn.s.getValue() - v) > 1.0e-4f)
+            kn.s.setValue (v, juce::dontSendNotification);
+    };
+    setF (ret, proc.buses[bus].ret.load());
+    setF (lim, proc.buses[bus].lim.load());
+    for (int s = 0; s < 2; ++s)
+    {
+        auto& u = ui[s];
+        auto& sl = proc.buses[bus].slot[s];
+        const int type = sl.type.load();
+        if (type != u.shownType || bus != u.shownBus)
+        {
+            rebuild (s);
+            repaint();
+        }
+        comboSync.set (u.type, type + 1);
+        comboSync.set (u.mode, sl.mode.load() + 1);
+        setF (u.mix, sl.mix.load());
+        const auto& d = fx::def (type);
+        for (int k = 0; k < d.numParams; ++k)
+        {
+            if (d.p[k].opts != nullptr)
+                comboSync.set (u.sel[k], juce::roundToInt (sl.p[k].load()) + 1);
+            else
+                setF (u.par[k], sl.p[k].load());
+        }
     }
 }
 
@@ -1181,7 +1232,7 @@ void MidiPanel::refresh()
 
 // ------------------------------------------------------------------ Editor
 
-X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiPanel (p), trackEditor (p)
+X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiPanel (p), fxPage (p), trackEditor (p)
 {
     setLookAndFeel (&laf);
 
@@ -1201,6 +1252,14 @@ X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiP
         addAndMakeVisible (*strips[i]);
     }
     addAndMakeVisible (trackEditor);
+    addChildComponent (fxPage);
+    addAndMakeVisible (tracksBtn);
+    addAndMakeVisible (fxBtn);
+    tracksBtn.setClickingTogglesState (false);
+    fxBtn.setClickingTogglesState (false);
+    tracksBtn.onClick = [this] { showPage (0); };
+    fxBtn.onClick = [this] { showPage (1); };
+    showPage (0);
 
     bpmLabel.setText ("BPM", juce::dontSendNotification);
     masterLabel.setText ("Master", juce::dontSendNotification);
@@ -1239,6 +1298,20 @@ X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiP
     setSize (1100, 780);
 
     startTimerHz (30);
+}
+
+void X4Editor::showPage (int p)
+{
+    pageShown = p;
+    trackEditor.setVisible (p == 0);
+    for (auto& s : strips)
+        if (s != nullptr)
+            s->setVisible (p == 0);
+    fxPage.setVisible (p == 1);
+    tracksBtn.setToggleState (p == 0, juce::dontSendNotification);
+    fxBtn.setToggleState (p == 1, juce::dontSendNotification);
+    if (midiPanel.isVisible())
+        midiPanel.toFront (false);
 }
 
 X4Editor::~X4Editor()
@@ -1284,13 +1357,18 @@ void X4Editor::resized()
 
     auto second = r.removeFromTop (30);
     second.removeFromLeft (6);
-    mem.setBounds (second.removeFromLeft (320).reduced (0, 2));
+    tracksBtn.setBounds (second.removeFromLeft (110).reduced (0, 1));
+    second.removeFromLeft (6);
+    fxBtn.setBounds (second.removeFromLeft (120).reduced (0, 1));
+    second.removeFromLeft (12);
+    mem.setBounds (second.removeFromLeft (300).reduced (0, 2));
     cpuLabel.setBounds (second.removeFromRight (140));
     midiBtn.setBounds (second.removeFromRight (90).reduced (0, 1));
     statusLabel.setBounds (second.reduced (10, 0));
 
     r.removeFromTop (4);
     midiPanel.setBounds (r);
+    fxPage.setBounds (r);
     trackEditor.setBounds (r.removeFromBottom (294));
     const int h = r.getHeight() / kTracks;
     for (int i = 0; i < kTracks; ++i)
@@ -1303,9 +1381,14 @@ void X4Editor::timerCallback()
     if (midiPanel.isVisible())
         midiPanel.refresh();
 
-    for (auto& s : strips)
-        s->refresh();
-    trackEditor.refresh();
+    if (pageShown == 0)
+    {
+        for (auto& s : strips)
+            s->refresh();
+        trackEditor.refresh();
+    }
+    else
+        fxPage.refresh();
 
     const bool run = proc.isRunning();
     transportBtn.setButtonText (run ? "STOP" : "PLAY");

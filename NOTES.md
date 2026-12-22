@@ -104,3 +104,19 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - Idle slots sleep after ~100 ms of silence in and out (zero CPU when a bus is not being used).
 - Reverb decay measured within ~10% of its setting in every mode; delay echoes sample-exact; hold freezes perfectly.
 - Remaining effect types (stage 4b/4c/4d): chorus/flanger, filter, distortion, lo-fi, granular, slicer, tremolo, comp, EQ.
+
+## Stage 4a rework (replaces the 4a FX UI and DSP)
+- Fixed: dropdowns reverting. The 30 Hz timer used to overwrite a combo before the user's async change reached the engine.
+  `ComboSync` (PluginEditor.h) now pushes engine -> combo only when the engine value itself changed. Use it for every combo.
+- New top-level pages (buttons under the title): TRACKS and FX BUSES. Track page "Sends" tab has just sends A-D per scene.
+  FX BUSES page (class FxPage): bus tabs A-D, return + limiter, two effect slots with type/mode/mix and up to 16 full-width controls.
+  Bus sidechain is still set on the track page's Sidechain tab (target "Bus A..D").
+- Fx.h rewritten (plain C++, `kMaxParams = 16`).
+  - Delay (modes Stereo / Ping-pong / Dual head): sync 1/1..1/32 incl. dotted/triplet or free time, ratio for head 2, feedback to 110%,
+    cross-feed, feedback HP/LP, resonance, drive, modulation (rate/depth/shape sine-tri-random), filter mod, glide, hold.
+  - Reverb (modes Plate = Dattorro / Hall / Room / Bloom, the last three a 16-line FDN): pre-delay, decay 0.2-30 s, size, diffusion,
+    damping hi/lo, input cuts, modulation, width, freeze, bloom amount.
+  - Planned later: tape / BBD / 12-bit (BIM-style) delay modes, BAM-style reverb modes.
+- Old saved presets from 4a will not map onto the new parameter lists (effects reset to defaults on type change).
+- Room mode is deliberately a bit ringy (small room).
+- Stages 4b-4d unchanged (chorus/flanger, oversampled distortion, lo-fi; granular, slicer, tremolo, LFO; master EQ/comp/limiter).

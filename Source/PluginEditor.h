@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "PluginProcessor.h"
+#include <map>
 
 struct X4LookAndFeel : public juce::LookAndFeel_V4
 {
@@ -8,6 +9,24 @@ struct X4LookAndFeel : public juce::LookAndFeel_V4
     static inline const juce::Colour accent { 0xffff6a13 };
     static inline const juce::Colour card   { 0xff1f2328 };
     static inline const juce::Colour bg     { 0xff15171a };
+};
+
+// Pushes engine values into combo boxes only when the engine value itself changed.
+// (Setting a combo from a timer on every tick overwrote a selection the user had just made,
+// because the user's change reaches the engine asynchronously.)
+struct ComboSync
+{
+    std::map<juce::ComboBox*, int> seen;
+    void set (juce::ComboBox& b, int id)
+    {
+        auto it = seen.find (&b);
+        if (it != seen.end() && it->second == id)
+            return;
+        seen[&b] = id;
+        if (b.getSelectedId() != id)
+            b.setSelectedId (id, juce::dontSendNotification);
+    }
+    void forget (juce::ComboBox& b) { seen.erase (&b); }
 };
 
 class MemMeter : public juce::Component
@@ -122,11 +141,11 @@ private:
         std::atomic<float>& rl; std::atomic<float>& hd; std::atomic<float>& red;
     };
     ScRefs sc();                                  // sidechain settings of the track scene or of the chosen bus
-    void rebuildFx();                             // reconfigure the parameter widgets for the selected effect
-    juce::TextButton busBtn[kBuses], slotBtn[2];
-    juce::ComboBox fxTypeBox, fxModeBox, scTargetBox, fxSel[10];
-    Knob fxMix, fxRet, fxLim, sendK[kBuses], fxPar[10];
-    int fxBus = 0, fxSlot = 0, scTarget = 0, fxShownType = -1, fxShownBus = -1, fxShownSlot = -1;
+    ComboSync comboSync;
+    juce::ComboBox scTargetBox;
+    Knob sendK[kBuses];
+    juce::Label sendHint;
+    int scTarget = 0;
     juce::TextButton modeBtn[3], stepBtn[16], pageBtn[3];
     juce::ToggleButton revBtn { "Rev" };
     juce::ComboBox scKeyBox, scModeBox;
@@ -139,6 +158,39 @@ private:
     Knob pitch, atk, dec, sus, rel, cut, res, fenv, fdec;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrackEditor)
+};
+
+// Full-size page for the four effect buses: two effect slots each, plus return and limiter.
+class FxPage : public juce::Component
+{
+public:
+    explicit FxPage (X4Processor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void refresh();
+
+private:
+    struct Knob { juce::Slider s; juce::Label l; };
+    struct SlotUI
+    {
+        juce::Label title;
+        juce::ComboBox type, mode, sel[fx::kMaxParams];
+        Knob mix, par[fx::kMaxParams];
+        int shownType = -1, shownBus = -1;
+    };
+    void setupKnob (Knob&, const juce::String& name, double lo, double hi, std::function<void (float)>);
+    void rebuild (int s);
+    void layoutSlot (int s, juce::Rectangle<int> area);
+
+    X4Processor& proc;
+    int bus = 0;
+    ComboSync comboSync;
+    juce::TextButton busBtn[kBuses];
+    Knob ret, lim;
+    SlotUI ui[2];
+    juce::Rectangle<int> slotArea[2];
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FxPage)
 };
 
 class MidiPanel : public juce::Component
@@ -186,7 +238,10 @@ private:
     X4Processor& proc;
     X4LookAndFeel laf;
 
-    juce::TextButton transportBtn { "PLAY" }, midiBtn { "MIDI" };
+    juce::TextButton transportBtn { "PLAY" }, midiBtn { "MIDI" }, tracksBtn { "TRACKS" }, fxBtn { "FX BUSES" };
+    void showPage (int p);
+    int pageShown = 0;
+    FxPage fxPage;
     juce::Slider bpm, master;
     juce::Label bpmLabel, masterLabel, cpuLabel, statusLabel;
     MemMeter mem;
