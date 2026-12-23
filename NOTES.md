@@ -35,9 +35,10 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - [x] Stage 4a: FX core (Source/Fx.h), 4 buses x 2 stacked effects, per-scene sends A-D (MIDI bank 2/3 sliders live),
       bus limiter / return / sidechain, high-quality delay (stereo, ping-pong, tape, dub, sync, hold) and
       Dattorro-style reverb (room, hall, plate, bloom), FX page + bus-targeted sidechain page
-- [ ] Stage 4b: chorus/flanger, oversampled distortion, lo-fi
-- [ ] Stage 4c: granular, slicer, tremolo, LFO with targets (MIDI bank 3)
-- [ ] Stage 4d: master EQ, compressor, limiter
+- [x] Stage 4b: chorus/flanger/ensemble/vibrato, oversampled distortion, lo-fi (digital/tape/radio/vinyl)
+- [ ] Stage 4c: per-track LFO (prototype parity: targets filter/volume/pitch/send A-D, shapes sine/tri/square/saw/smooth random/S&H,
+      rate + depth ranges, MIDI bank 3 knobs = rate/depth), then granular (OTO/Chase Bliss style: Spray/Scan/Freeze/Reverse/Pitch), slicer, tremolo
+- [ ] Stage 4d: master EQ, compressor, limiter. Controls live on the FX BUSES page (a "MASTER" section), NOT on the tracks page.
 - [ ] Stage 5: resample/record + export, CPU polish, VST3 tempo sync / automation
 - [ ] Stage 4: FX, simplest first (filter, EQ, drive, tremolo), then delay,
       chorus, reverb, lo-fi, granular
@@ -120,3 +121,11 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - Old saved presets from 4a will not map onto the new parameter lists (effects reset to defaults on type change).
 - Room mode is deliberately a bit ringy (small room).
 - Stages 4b-4d unchanged (chorus/flanger, oversampled distortion, lo-fi; granular, slicer, tremolo, LFO; master EQ/comp/limiter).
+
+## Stage 4b notes
+- Fx.h now holds Delay, Reverb, Chorus / Flanger (modes Chorus|Flanger|Ensemble|Vibrato), Distortion (Soft|Tube|Fold|Fuzz,
+  Off/2x/4x oversampling via half-band FIR), Lo-fi (Digital|Tape|Radio|Vinyl: bit depth, sample rate + aliasing control,
+  saturation, wow/flutter, noise, tone, dropouts, clock jitter). Standalone test: fxtest3.cpp.
+- Oversampling adds ~0.4 ms latency to the distortion wet signal (slight phase offset against the dry at mixed settings).
+- Lo-fi noise never lets the slot go to sleep while Noise > 0 (it is always producing output).
+- fmtFx() in PluginEditor.cpp formats the unit "bit"; add units there when new ones appear.

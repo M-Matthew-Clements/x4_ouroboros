@@ -13,7 +13,7 @@ namespace fx
 constexpr int kMaxParams = 16;
 constexpr float kPi = 3.14159265358979f;
 
-enum Type { None = 0, Delay = 1, Reverb = 2, NumTypes = 3 };
+enum Type { None = 0, Delay = 1, Reverb = 2, Chorus = 3, Distort = 4, Lofi = 5, NumTypes = 6 };
 
 struct ParamDef
 {
@@ -66,8 +66,44 @@ inline const Def& def (int type)
         { "width",  "Width",           0.0f,    1.5f,    1.0f,    false, "%",  nullptr },
         { "freeze", "Freeze",          0.0f,    1.0f,    0.0f,    false, "",   "Off|Freeze" },
         { "bloom",  "Bloom amount", 0.0f, 1.0f,    0.6f,    false, "%",  nullptr } } };
+    static const Def chorus { "Chorus / Flanger", "Chorus|Flanger|Ensemble|Vibrato", 11, {
+        { "rate",   "Rate",            0.02f,  12.0f,  0.6f,   true,  "Hz", nullptr },
+        { "depth",  "Depth",           0.0f,   1.0f,   0.5f,   false, "%",  nullptr },
+        { "delay",  "Delay",           0.1f,   30.0f,  12.0f,  true,  "ms", nullptr },
+        { "fb",     "Feedback",       -0.95f,  0.95f,  0.0f,   false, "%",  nullptr },
+        { "voices", "Voices",          0.0f,   3.0f,   2.0f,   false, "",   "1 voice|2 voices|3 voices|4 voices" },
+        { "spread", "Voice spread",    0.0f,   1.0f,   0.8f,   false, "%",  nullptr },
+        { "sph",    "Stereo phase",    0.0f,   1.0f,   0.5f,   false, "%",  nullptr },
+        { "shape",  "LFO shape",       0.0f,   2.0f,   0.0f,   false, "",   "Sine|Triangle|Smooth random" },
+        { "drift",  "Drift",           0.0f,   1.0f,   0.2f,   false, "%",  nullptr },
+        { "tone",   "Tone",            1000.0f, 20000.0f, 9000.0f, true, "Hz", nullptr },
+        { "low",    "Low cut",         20.0f,  1000.0f, 60.0f, true,  "Hz", nullptr } } };
+    static const Def dist { "Distortion", "Soft|Tube|Fold|Fuzz", 7, {
+        { "drive",  "Drive",           0.0f,   48.0f,  12.0f,  false, "dB", nullptr },
+        { "char",   "Character",       0.0f,   1.0f,   0.4f,   false, "%",  nullptr },
+        { "bias",   "Bias",           -1.0f,   1.0f,   0.0f,   false, "%",  nullptr },
+        { "low",    "Low cut",         20.0f,  1000.0f, 40.0f, true,  "Hz", nullptr },
+        { "tone",   "Tone",            500.0f, 20000.0f, 8000.0f, true, "Hz", nullptr },
+        { "out",    "Output",         -24.0f,  12.0f,  0.0f,   false, "dB", nullptr },
+        { "os",     "Oversampling",    0.0f,   2.0f,   2.0f,   false, "",   "Off|2x|4x" } } };
+    static const Def lofi { "Lo-fi", "Digital|Tape|Radio|Vinyl", 12, {
+        { "bits",   "Bit depth",       2.0f,   16.0f,  12.0f,  false, "bit", nullptr },
+        { "rate",   "Sample rate",     500.0f, 48000.0f, 48000.0f, true, "Hz", nullptr },
+        { "alias",  "Aliasing",        0.0f,   1.0f,   0.5f,   false, "%",  nullptr },
+        { "drive",  "Saturation",      0.0f,   30.0f,  0.0f,   false, "dB", nullptr },
+        { "wow",    "Wow",             0.0f,   1.0f,   0.0f,   false, "%",  nullptr },
+        { "wrate",  "Wow rate",        0.05f,  6.0f,   0.6f,   true,  "Hz", nullptr },
+        { "flut",   "Flutter",         0.0f,   1.0f,   0.0f,   false, "%",  nullptr },
+        { "noise",  "Noise",           0.0f,   1.0f,   0.0f,   false, "%",  nullptr },
+        { "tone",   "Tone",            800.0f, 20000.0f, 14000.0f, true, "Hz", nullptr },
+        { "low",    "Low cut",         20.0f,  2000.0f, 20.0f, true,  "Hz", nullptr },
+        { "drop",   "Dropouts",        0.0f,   1.0f,   0.0f,   false, "%",  nullptr },
+        { "jit",    "Clock jitter",    0.0f,   1.0f,   0.0f,   false, "%",  nullptr } } };
     switch (type)
     {
+        case Chorus: return chorus;
+        case Distort: return dist;
+        case Lofi:   return lofi;
         case Delay:  return delay;
         case Reverb: return reverb;
         default:     return none;
@@ -681,12 +717,534 @@ private:
 };
 
 // One effect slot's DSP objects. Only the active type runs.
+// ---------------------------------------------------------------- chorus / flanger / ensemble / vibrato
+
+// Modes: 0 chorus (1-4 voices), 1 flanger (1 voice, exponential sweep, feedback), 2 ensemble (3 voices, slow + fast LFO), 3 vibrato.
+class ChorusFx
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate;
+        line[0].init ((int) (0.12 * sr));
+        line[1].init ((int) (0.12 * sr));
+        reset();
+    }
+    void reset()
+    {
+        for (int c = 0; c < 2; ++c)
+        {
+            line[c].clear();
+            lp1[c] = lp2[c] = hpS[c] = fbS[c] = 0.0f;
+            for (int v = 0; v < 4; ++v)
+                dCur[c][v] = -1.0f, rCur[c][v] = rTgt[c][v] = 0.0f;
+        }
+        ph = 0.0;
+        driftCount = 0;
+        rng = Rng();
+        dSm = -1.0f;
+    }
+
+    void process (const float* inL, const float* inR, float* wetL, float* wetR, int n, int mode, const float* p)
+    {
+        const double rate = std::max (0.01f, std::min (12.0f, p[0]));
+        const float depth = std::max (0.0f, std::min (1.0f, p[1]));
+        const float delayMs = std::max (0.1f, std::min (30.0f, p[2]));
+        const float fb = std::max (-0.95f, std::min (0.95f, p[3]));
+        const int voicesSel = std::max (0, std::min (3, (int) std::lround (p[4]))) + 1;
+        const float spread = std::max (0.0f, std::min (1.0f, p[5]));
+        const float stereoPh = std::max (0.0f, std::min (1.0f, p[6]));
+        const int shape = std::max (0, std::min (2, (int) std::lround (p[7])));
+        const float drift = std::max (0.0f, std::min (1.0f, p[8]));
+        const float cTone = coefLP (p[9], sr);
+        const float cLow = coefLP (p[10], sr);
+
+        const int V = mode == 1 ? 1 : mode == 2 ? 3 : mode == 3 ? 1 : voicesSel;
+        const float vGain = 1.0f / std::sqrt ((float) V);
+        const float fbUse = (mode == 3 || mode == 2) ? 0.0f : fb;
+        const double dPh = rate / sr;
+        const float delayTarget = (float) (delayMs * 0.001 * sr);
+        if (dSm < 0.0f)
+            dSm = delayTarget;
+        const float dCoef = 1.0f - std::exp (-1.0f / (float) (0.03 * sr));
+        const float driftCoef = 1.0f - std::exp (-1.0f / (float) (0.35 * sr));
+        const int driftEvery = (int) (0.5 * sr);
+        const float* in[2] = { inL, inR };
+        float* out[2] = { wetL, wetR };
+        const int maxD = (int) line[0].mask - 8;
+
+        for (int i = 0; i < n; ++i)
+        {
+            dSm += (delayTarget - dSm) * dCoef;
+            if (++driftCount >= driftEvery)
+            {
+                driftCount = 0;
+                for (int c = 0; c < 2; ++c)
+                    for (int v = 0; v < 4; ++v)
+                        rTgt[c][v] = rng.next();
+            }
+            for (int c = 0; c < 2; ++c)
+            {
+                float sum = 0.0f;
+                for (int v = 0; v < V; ++v)
+                {
+                    rCur[c][v] += (rTgt[c][v] - rCur[c][v]) * driftCoef;
+                    double phase = ph + (double) c * 0.5 * (double) stereoPh;
+                    if (V > 1)
+                        phase += (double) v / (double) V * (double) spread;
+                    phase -= std::floor (phase);
+                    float l;
+                    if (shape == 0)
+                        l = (float) std::sin (6.283185307179586 * phase);
+                    else if (shape == 1)
+                        l = (float) (phase < 0.5 ? 4.0 * phase - 1.0 : 3.0 - 4.0 * phase);
+                    else
+                    {
+                        // smooth random: slow-moving noise-like wander built from three incommensurate sines
+                        const double a = 6.283185307179586 * phase;
+                        l = (float) (0.55 * std::sin (a) + 0.3 * std::sin (2.31 * a + (double) v * 1.7 + (double) c) + 0.15 * std::sin (3.77 * a + 0.9));
+                    }
+                    if (mode == 2)    // ensemble: add a faster, shallower LFO
+                    {
+                        double p2 = ph * 6.3 + (double) v / 3.0 + (double) c * 0.25 * (double) stereoPh;
+                        p2 -= std::floor (p2);
+                        l = 0.8f * l + 0.2f * (float) std::sin (6.283185307179586 * p2);
+                    }
+                    l += drift * 0.6f * rCur[c][v];
+                    float d;
+                    if (mode == 1)      // flanger: exponential sweep, +/- two octaves at full depth
+                        d = dSm * std::exp2 (2.0f * depth * l);
+                    else
+                        d = dSm * (1.0f + 0.8f * depth * l);
+                    d = std::max (2.5f, std::min ((float) maxD, d));
+                    if (dCur[c][v] < 0.0f)
+                        dCur[c][v] = d;
+                    dCur[c][v] += (d - dCur[c][v]) * 0.5f;       // tiny slew removes clicks on parameter jumps
+                    sum += line[c].tapFrac (dCur[c][v]);
+                }
+                float w = sum * vGain;
+                // tone (12 dB low-pass) and low cut on the wet signal, which also feeds the feedback path
+                lp1[c] += (w - lp1[c]) * cTone;
+                lp2[c] += (lp1[c] - lp2[c]) * cTone;
+                hpS[c] += (lp2[c] - hpS[c]) * cLow;
+                w = lp2[c] - hpS[c];
+                out[c][i] = w;
+                line[c].push (in[c][i] + softClip (fbUse * fbS[c]));
+                fbS[c] = w;
+            }
+            ph += dPh;
+            if (ph >= 1.0)
+                ph -= 1.0;
+        }
+    }
+
+private:
+    double sr = 48000.0, ph = 0.0;
+    Line line[2];
+    float lp1[2] {}, lp2[2] {}, hpS[2] {}, fbS[2] {};
+    float dCur[2][4] {}, rCur[2][4] {}, rTgt[2][4] {};
+    float dSm = -1.0f;
+    int driftCount = 0;
+    Rng rng;
+};
+
+// ---------------------------------------------------------------- oversampled distortion
+
+// 2x half-band stage. Up: one input sample -> two outputs. Down: two inputs -> one output.
+struct HalfBand
+{
+    static constexpr int kMaxK = 21;
+    int K = 19;                          // odd; filter length 2K+1
+    float h[kMaxK + 1] {};               // h[i] = coefficient hh[2i], i = 0..K
+    float centre = 0.5f;
+    float xs[kMaxK + 2] {};              // input history for the up stage (newest first)
+    float ev[kMaxK + 2] {}, od[kMaxK + 2] {};
+
+    void design (int k, float beta)
+    {
+        K = k;
+        auto bessel0 = [] (double x) { double s = 1, t = 1; for (int i = 1; i < 30; ++i) { t *= (x / (2.0 * i)) * (x / (2.0 * i)); s += t; } return s; };
+        for (int i = 0; i <= K; ++i)
+        {
+            const int off = 2 * i - K;                    // offset from the filter centre (odd, never 0)
+            const double a = 3.14159265358979 * off / 2.0;
+            const double sinc = std::sin (a) / (3.14159265358979 * off);
+            const double r = (double) off / (double) K;
+            const double w = bessel0 (beta * std::sqrt (std::max (0.0, 1.0 - r * r))) / bessel0 (beta);
+            h[i] = (float) (sinc * w);
+        }
+        reset();
+    }
+    void reset() { std::fill (std::begin (xs), std::end (xs), 0.0f); std::fill (std::begin (ev), std::end (ev), 0.0f); std::fill (std::begin (od), std::end (od), 0.0f); }
+
+    inline void up (float x, float& o0, float& o1)
+    {
+        for (int i = K + 1; i > 0; --i)
+            xs[i] = xs[i - 1];
+        xs[0] = x;
+        float s = 0.0f;
+        for (int i = 0; i <= K; ++i)
+            s += h[i] * xs[i];
+        o0 = 2.0f * s;
+        o1 = xs[(K - 1) / 2];
+    }
+    inline float down (float a, float b)       // a = even-phase sample, b = odd-phase sample
+    {
+        for (int i = K + 1; i > 0; --i)
+        {
+            ev[i] = ev[i - 1];
+            od[i] = od[i - 1];
+        }
+        ev[0] = a;
+        od[0] = b;
+        float s = 0.0f;
+        for (int i = 0; i <= K; ++i)
+            s += h[i] * ev[i];
+        return s + 0.5f * od[(K + 1) / 2];
+    }
+};
+
+// Modes: 0 soft, 1 tube, 2 fold, 3 fuzz.
+class DistortFx
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate;
+        for (int c = 0; c < 2; ++c)
+        {
+            s1[c].design (19, 7.5f);
+            s2[c].design (7, 6.0f);
+        }
+        reset();
+    }
+    void reset()
+    {
+        for (int c = 0; c < 2; ++c)
+        {
+            s1[c].reset();
+            s2[c].reset();
+            hp[c] = dc[c] = dcIn[c] = 0.0f;
+            tone[c].reset();
+            tone2[c].reset();
+        }
+    }
+
+    static inline float shaper (float x, int mode, float ch, float bias)
+    {
+        switch (mode)
+        {
+            case 0:     // soft -> hard clip: generalised algebraic sigmoid
+            {
+                const float nn = 1.6f + ch * 7.0f;
+                const float a = std::fabs (x + bias * 0.3f);
+                const float y = (x + bias * 0.3f) / std::pow (1.0f + std::pow (a, nn), 1.0f / nn);
+                return y;
+            }
+            case 1:     // tube-ish: asymmetric knees, plenty of even harmonics
+            {
+                const float v = x + bias * 0.5f;
+                const float k = 1.0f + 1.5f * ch;
+                return v >= 0.0f ? std::tanh (v) : std::tanh (v * k) / k;
+            }
+            case 2:     // sine wavefolder
+            {
+                const float g = 1.0f + ch * 3.0f;
+                return std::sin (1.5707963f * (x + bias * 0.4f) * g) / std::sqrt (g) * 1.0f;
+            }
+            default:    // fuzz: exponential, strongly asymmetric, starved at low levels
+            {
+                const float v = x + bias * 0.5f;
+                const float s = 1.0f - 0.45f * ch;
+                const float y = v >= 0.0f ? 1.0f - std::exp (-v) : -(1.0f - std::exp (v * s)) * (1.0f / s) * 0.7f;
+                return y * 1.2f;
+            }
+        }
+    }
+
+    void process (const float* inL, const float* inR, float* wetL, float* wetR, int n, int mode, const float* p)
+    {
+        mode = std::max (0, std::min (3, mode));
+        const float drive = std::pow (10.0f, std::max (0.0f, std::min (48.0f, p[0])) / 20.0f);
+        const float ch = std::max (0.0f, std::min (1.0f, p[1]));
+        const float bias = std::max (-1.0f, std::min (1.0f, p[2]));
+        const float cLow = coefLP (p[3], sr);
+        const float outG = std::pow (10.0f, std::max (-24.0f, std::min (12.0f, p[5])) / 20.0f);
+        const int os = std::max (0, std::min (2, (int) std::lround (p[6])));
+        const float dcCoef = coefLP (8.0f, sr);
+        const float* in[2] = { inL, inR };
+        float* out[2] = { wetL, wetR };
+        for (int c = 0; c < 2; ++c)
+        {
+            tone[c].setup (std::min (p[4], (float) (0.45 * sr)), 0.6f, sr);
+            tone2[c].setup (std::min (p[4], (float) (0.45 * sr)), 0.9f, sr);
+        }
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < n; ++i)
+            {
+                float x = in[c][i];
+                hp[c] += (x - hp[c]) * cLow;                 // low cut before the clipper keeps the low end tight
+                x = (x - hp[c]) * drive;
+                float y;
+                if (os == 0)
+                    y = shaper (x, mode, ch, bias);
+                else if (os == 1)
+                {
+                    float a, b;
+                    s1[c].up (x, a, b);
+                    y = s1[c].down (shaper (a, mode, ch, bias), shaper (b, mode, ch, bias));
+                }
+                else
+                {
+                    float a, b;
+                    s1[c].up (x, a, b);
+                    float a0, a1, b0, b1;
+                    s2[c].up (a, a0, a1);
+                    s2[c].up (b, b0, b1);
+                    const float ya = s2[c].down (shaper (a0, mode, ch, bias), shaper (a1, mode, ch, bias));
+                    const float yb = s2[c].down (shaper (b0, mode, ch, bias), shaper (b1, mode, ch, bias));
+                    y = s1[c].down (ya, yb);
+                }
+                float l1, h1, l2, h2;
+                tone[c].run (y, l1, h1);
+                tone2[c].run (l1, l2, h2);
+                y = l2;
+                dc[c] += (y - dc[c]) * dcCoef;               // remove the DC that asymmetric shapes create
+                out[c][i] = (y - dc[c]) * outG;
+            }
+    }
+
+private:
+    double sr = 48000.0;
+    HalfBand s1[2], s2[2];
+    Svf tone[2], tone2[2];
+    float hp[2] {}, dc[2] {}, dcIn[2] {};
+};
+
+// ---------------------------------------------------------------- lo-fi
+
+// Modes: 0 digital (clean hiss), 1 tape (pink hiss, saturation, dropouts), 2 radio (band-limited, static), 3 vinyl (crackle, rumble).
+class LofiFx
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate;
+        line[0].init ((int) (0.05 * sr));
+        line[1].init ((int) (0.05 * sr));
+        reset();
+    }
+    void reset()
+    {
+        for (int c = 0; c < 2; ++c)
+        {
+            line[c].clear();
+            aa1[c].reset(); aa2[c].reset();
+            hold[c] = 0.0f; phase[c] = 1.0;
+            lp1[c] = lp2[c] = hpS[c] = hpS2[c] = 0.0f;
+            b0[c] = b1[c] = b2[c] = 0.0f;
+            crk[c] = 0.0f; rum[c] = 0.0f; dropG[c] = 1.0f; dropT[c] = 0; dropDepth[c] = 0.0f;
+            rng[c] = Rng();
+            rng[c].s = 22222u + 7919u * (uint32_t) (c + 1);
+        }
+        wowPh = 0.0; fluPh = 0.0; modMix = 0.0f; fluR = fluT = 0.0f; fluCount = 0;
+    }
+
+    void process (const float* inL, const float* inR, float* wetL, float* wetR, int n, int mode, const float* p)
+    {
+        mode = std::max (0, std::min (3, mode));
+        const float bits = std::max (2.0f, std::min (16.0f, p[0]));
+        const float rate = std::max (500.0f, std::min (48000.0f, p[1]));
+        const float alias = std::max (0.0f, std::min (1.0f, p[2]));
+        const float drive = std::pow (10.0f, std::max (0.0f, std::min (30.0f, p[3])) / 20.0f);
+        const float wow = std::max (0.0f, std::min (1.0f, p[4]));
+        const double wowRate = std::max (0.05f, std::min (6.0f, p[5]));
+        const float flutter = std::max (0.0f, std::min (1.0f, p[6]));
+        const float noise = std::max (0.0f, std::min (1.0f, p[7]));
+        float toneHz = p[8], lowHz = p[9];
+        const float dropouts = std::max (0.0f, std::min (1.0f, p[10]));
+        const float jitter = std::max (0.0f, std::min (1.0f, p[11]));
+        if (mode == 2) { toneHz = std::min (toneHz, 3800.0f); lowHz = std::max (lowHz, 280.0f); }
+
+        const bool srr = (double) rate < 0.98 * sr;
+        const double inc = (double) rate / sr;
+        const float step = 2.0f / (std::pow (2.0f, bits) - 1.0f);
+        const float inv = 1.0f / step;
+        const float cTone = coefLP (toneHz, sr);
+        const float cLow = coefLP (lowHz, sr);
+        const float cLow2 = coefLP (lowHz * 0.7f, sr);
+        const bool toneOn = toneHz < 19900.0f;               // slider fully open = filter out of the path
+        const float modTarget = (wow > 0.001f || flutter > 0.001f) ? 1.0f : 0.0f;
+        const float modCoef = 1.0f - std::exp (-1.0f / (float) (0.03 * sr));
+        const float tg = std::tanh (drive);
+        const float noiseAmp = 0.12f * noise * noise;
+        const float crackleRate = (2.0f + 45.0f * noise) / (float) sr;
+        const float dropRate = (0.15f + 2.5f * dropouts) / (float) sr;
+        const float* in[2] = { inL, inR };
+        float* out[2] = { wetL, wetR };
+        if (srr && alias < 0.999f)
+            for (int c = 0; c < 2; ++c)
+            {
+                aa1[c].setup ((float) (0.42 * rate), 0.6f, sr);
+                aa2[c].setup ((float) (0.42 * rate), 0.9f, sr);
+            }
+
+        for (int i = 0; i < n; ++i)
+        {
+            modMix += (modTarget - modMix) * modCoef;
+            if (++fluCount >= (int) (sr / 24.0))
+            {
+                fluCount = 0;
+                fluT = rng[0].next();
+            }
+            fluR += (fluT - fluR) * (1.0f - std::exp (-1.0f / (float) (0.02 * sr)));
+            const float wowL = (float) std::sin (6.283185307179586 * wowPh);
+            const float fluL = 0.6f * (float) std::sin (6.283185307179586 * fluPh) + 0.4f * fluR;
+            for (int c = 0; c < 2; ++c)
+            {
+                float x = in[c][i];
+                line[c].push (x);
+                if (modMix > 0.0005f)
+                {
+                    const float phC = c == 0 ? 0.0f : 0.35f;
+                    const float w = (float) std::sin (6.283185307179586 * (wowPh + (double) phC)) * 0.8f + 0.2f * wowL * (float) std::sin (0.7 * 6.2831853 * wowPh);
+                    const float exc = 0.003f * wow * w + 0.0003f * flutter * (fluL + (c ? 0.3f : 0.0f));
+                    const float d = (float) sr * (0.006f + exc);
+                    const float del = line[c].tapFrac (std::max (3.0f, d));
+                    x = x * (1.0f - modMix) + del * modMix;
+                }
+                // low cut
+                hpS[c] += (x - hpS[c]) * cLow;
+                hpS2[c] += (hpS[c] - hpS2[c]) * cLow2;
+                x = x - hpS[c];
+                (void) hpS2;
+                // saturation (hard in radio mode)
+                if (drive > 1.01f)
+                {
+                    if (mode == 2)
+                    {
+                        const float a = x * drive;
+                        x = a / std::pow (1.0f + std::pow (std::fabs (a), 4.0f), 0.25f);
+                    }
+                    else
+                    {
+                        const float bias = mode == 1 ? 0.08f : 0.0f;
+                        x = (std::tanh ((x + bias) * drive) - std::tanh (bias * drive)) / tg;
+                    }
+                }
+                // sample-rate reduction with optional anti-alias filtering and clock jitter
+                if (srr)
+                {
+                    float s = x;
+                    if (alias < 0.999f)
+                    {
+                        float l1, h1, l2, h2;
+                        aa1[c].run (x, l1, h1);
+                        aa2[c].run (l1, l2, h2);
+                        s = l2 + (x - l2) * alias;
+                    }
+                    phase[c] += inc * (1.0 + (double) jitter * 0.6 * (double) rng[c].next());
+                    if (phase[c] >= 1.0)
+                    {
+                        phase[c] -= std::floor (phase[c]);
+                        hold[c] = s;
+                    }
+                    x = hold[c];
+                }
+                // bit depth (mid-tread, continuous bit setting)
+                if (bits < 15.99f)
+                    x = std::floor (x * inv + 0.5f) * step;
+                // tone (12 dB low-pass)
+                if (toneOn)
+                {
+                    lp1[c] += (x - lp1[c]) * cTone;
+                    lp2[c] += (lp1[c] - lp2[c]) * cTone;
+                    x = lp2[c];
+                }
+                // dropouts
+                if (dropouts > 0.001f || mode == 1)
+                {
+                    if (dropT[c] <= 0)
+                    {
+                        if (dropouts > 0.001f && (rng[c].next() * 0.5f + 0.5f) < dropRate)
+                        {
+                            dropT[c] = (int) (sr * (0.02 + 0.12 * (rng[c].next() * 0.5 + 0.5)));
+                            dropDepth[c] = 0.25f + 0.7f * dropouts;
+                        }
+                    }
+                    else
+                        --dropT[c];
+                    const float tgt = dropT[c] > 0 ? 1.0f - dropDepth[c] : 1.0f;
+                    dropG[c] += (tgt - dropG[c]) * (tgt < dropG[c] ? 0.01f : 0.0008f);
+                    x *= dropG[c];
+                }
+                // noise
+                if (noise > 0.0005f)
+                {
+                    const float wn = rng[c].next();
+                    float nz = 0.0f;
+                    if (mode == 0)
+                        nz = wn * noiseAmp * 0.5f;
+                    else if (mode == 1)
+                    {
+                        b0[c] = 0.99765f * b0[c] + wn * 0.0990460f;
+                        b1[c] = 0.96300f * b1[c] + wn * 0.2965164f;
+                        b2[c] = 0.57000f * b2[c] + wn * 1.0526913f;
+                        nz = (b0[c] + b1[c] + b2[c] + wn * 0.1848f) * 0.25f * noiseAmp;
+                    }
+                    else if (mode == 2)
+                    {
+                        nz = wn * noiseAmp * (0.6f + 0.4f * wowL);
+                        if ((rng[c].next() * 0.5f + 0.5f) < 0.00004f * (1.0f + 6.0f * noise))
+                            crk[c] = (rng[c].next()) * 0.6f * noise;
+                        nz += crk[c];
+                        crk[c] *= 0.97f;
+                    }
+                    else
+                    {
+                        const float u = rng[c].next() * 0.5f + 0.5f;
+                        if (u < crackleRate)
+                        {
+                            const float a = rng[c].next();
+                            crk[c] = a * std::fabs (a) * (0.25f + 0.75f * noise);
+                        }
+                        nz = crk[c];
+                        crk[c] *= 0.86f;
+                        rum[c] += (wn - rum[c]) * coefLP (45.0f, sr);
+                        nz += rum[c] * noiseAmp * 14.0f + wn * noiseAmp * 0.25f;
+                    }
+                    x += nz;
+                }
+                out[c][i] = x;
+            }
+            wowPh += wowRate / sr;
+            if (wowPh >= 1.0) wowPh -= 1.0;
+            fluPh += 9.3 / sr;
+            if (fluPh >= 1.0) fluPh -= 1.0;
+        }
+    }
+
+private:
+    double sr = 48000.0, wowPh = 0.0, fluPh = 0.0, phase[2] {};
+    Line line[2];
+    Svf aa1[2], aa2[2];
+    Rng rng[2];
+    float hold[2] {}, lp1[2] {}, lp2[2] {}, hpS[2] {}, hpS2[2] {}, b0[2] {}, b1[2] {}, b2[2] {};
+    float crk[2] {}, rum[2] {}, dropG[2] { 1.0f, 1.0f }, dropDepth[2] {};
+    int dropT[2] {};
+    float modMix = 0.0f, fluR = 0.0f, fluT = 0.0f;
+    int fluCount = 0;
+};
+
 struct Instance
 {
     DelayFx delay;
     ReverbFx reverb;
-    void prepare (double sr) { delay.prepare (sr); reverb.prepare (sr); }
-    void reset() { delay.reset(); reverb.reset(); }
+    ChorusFx chorus;
+    DistortFx dist;
+    LofiFx lofi;
+    void prepare (double sr) { delay.prepare (sr); reverb.prepare (sr); chorus.prepare (sr); dist.prepare (sr); lofi.prepare (sr); }
+    void reset() { delay.reset(); reverb.reset(); chorus.reset(); dist.reset(); lofi.reset(); }
 };
 
 } // namespace fx

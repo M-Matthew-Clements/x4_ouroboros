@@ -6,6 +6,7 @@ static juce::String fmtFx (const fx::ParamDef& d, double v)
 {
     const juce::String u (d.unit);
     if (u == "Hz")  return v >= 1000.0 ? juce::String (v / 1000.0, v >= 10000.0 ? 0 : 1) + " kHz" : juce::String (juce::roundToInt (v)) + " Hz";
+    if (u == "bit") return juce::String (v, 1) + " bit";
     if (u == "ms")  return juce::String (juce::roundToInt (v)) + " ms";
     if (u == "s")   return juce::String (v, 2) + " s";
     if (u == "dB")  return (v > 0 ? "+" : "") + juce::String (v, 1) + " dB";

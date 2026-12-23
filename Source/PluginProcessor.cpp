@@ -1028,6 +1028,12 @@ void X4Processor::renderBuses (float* L, float* R, int n, const float* keyPk)
                 st.inst[s].delay.process (a0, a1, w0, w1, n, mode, pv, bpm);
             else if (type == fx::Reverb)
                 st.inst[s].reverb.process (a0, a1, w0, w1, n, mode, pv);
+            else if (type == fx::Chorus)
+                st.inst[s].chorus.process (a0, a1, w0, w1, n, mode, pv);
+            else if (type == fx::Distort)
+                st.inst[s].dist.process (a0, a1, w0, w1, n, mode, pv);
+            else if (type == fx::Lofi)
+                st.inst[s].lofi.process (a0, a1, w0, w1, n, mode, pv);
 
             const float mix = juce::jlimit (0.0f, 1.0f, sl.mix.load());
             float wp = 0.0f;
