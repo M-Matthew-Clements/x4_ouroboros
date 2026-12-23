@@ -36,8 +36,7 @@ Push to GitHub -> Actions builds on Windows -> download artifact
       bus limiter / return / sidechain, high-quality delay (stereo, ping-pong, tape, dub, sync, hold) and
       Dattorro-style reverb (room, hall, plate, bloom), FX page + bus-targeted sidechain page
 - [x] Stage 4b: chorus/flanger/ensemble/vibrato, oversampled distortion, lo-fi (digital/tape/radio/vinyl)
-- [ ] Stage 4c: per-track LFO (prototype parity: targets filter/volume/pitch/send A-D, shapes sine/tri/square/saw/smooth random/S&H,
-      rate + depth ranges, MIDI bank 3 knobs = rate/depth), then granular (OTO/Chase Bliss style: Spray/Scan/Freeze/Reverse/Pitch), slicer, tremolo
+- [x] Stage 4c: per-scene LFO (LFO tab on the track editor), tremolo / auto-pan / harmonic tremolo, slicer (gate/stutter/reverse), granular (cloud/scan/reverse)
 - [ ] Stage 4d: master EQ, compressor, limiter. Controls live on the FX BUSES page (a "MASTER" section), NOT on the tracks page.
 - [ ] Stage 5: resample/record + export, CPU polish, VST3 tempo sync / automation
 - [ ] Stage 4: FX, simplest first (filter, EQ, drive, tremolo), then delay,
@@ -129,3 +128,16 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - Oversampling adds ~0.4 ms latency to the distortion wet signal (slight phase offset against the dry at mixed settings).
 - Lo-fi noise never lets the slot go to sleep while Noise > 0 (it is always producing output).
 - fmtFx() in PluginEditor.cpp formats the unit "bit"; add units there when new ones appear.
+
+## Stage 4c notes
+- LFO (per scene, LFO tab): targets filter (up to 2 oct), volume (tremolo), pitch (up to 1 semitone at normal depth range), sends A-D.
+  Shapes sine/tri/square/saw/smooth random/S&H; free rate (Hz, range slow/normal/fast) or synced 4 bars..1/16 locked to the bar clock;
+  depth + depth range. MIDI bank 3 knobs = rate / depth. Volume LFO is per-sample; filter is evaluated every 32 samples; pitch and sends per chunk.
+  Pitch LFO affects loop/stretch voices continuously and steps shots when they are spawned.
+- New bus effects in Fx.h: Tremolo (modes Tremolo|Auto-pan|Harmonic, synced or free), Slicer (Gate|Stutter|Reverse, 12 patterns,
+  step 1/4..1/32, swing, probability), Granular (Cloud|Scan|Reverse; size, density, position, spray, pitch + pitch spray, grain shape,
+  reverse chance, spread, feedback, freeze, buffer length, tone, scan speed). Tremolo and Slicer get a beat position from the
+  bar clock (free-run when stopped): `fxFreeBeat` in the processor.
+- Slicer Reverse plays the previous step backwards, so it is one step late by design.
+- Standalone tests: /home/claude/fxtest3.cpp (4b), fxtest4.cpp (4c). Headless editor/engine test: /home/claude/test (rebuild if the workspace resets).
+- Next: 4d master section (EQ, compressor, limiter) on the FX BUSES page.

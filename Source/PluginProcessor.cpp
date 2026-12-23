@@ -594,7 +594,7 @@ void X4Processor::startVoice (Voice& v, const Track& tr, const Scene& sc, double
     {
         const int rl = reg.hi - reg.lo;
         const double r = (double) rl / ((double) juce::jmax (1, sc.bars.load()) * barLen);
-        const float transpose = (float) (d.rate / hostRate * std::pow (2.0, sc.pitch.load() / 12.0));
+        const float transpose = (float) (d.rate / hostRate * std::pow (2.0, (sc.pitch.load() + v.lfoSemi) / 12.0));
         v.stretch.setTransposeFactor (transpose);
         v.lastTranspose = transpose;
         const int L = v.stretch.outputSeekLength ((float) r);
@@ -650,7 +650,7 @@ void X4Processor::spawnShot (Voice& v, const Scene& sc, const SampleData& d, int
     const double sg = (double) (reg.hi - reg.lo) / ns;
     const bool rev = sc.rev.load();
     const int src = rev ? ns - 1 - slice : slice;       // reversed: last slice first, each played backwards
-    const double rate = d.rate / hostRate * std::pow (2.0, sc.pitch.load() / 12.0);
+    const double rate = d.rate / hostRate * std::pow (2.0, (sc.pitch.load() + v.lfoSemi) / 12.0);
 
     s->d = &d;
     s->sc = &sc;
@@ -709,6 +709,48 @@ void X4Processor::renderShot (Shot& s, float* b0, float* b1, int n)
     }
 }
 
+void X4Processor::lfoPrepare (Voice& v, const Scene& sc, int n, double barLen)
+{
+    static const float dr[3] = { 0.25f, 1.0f, 3.0f }, rr[3] = { 0.2f, 1.0f, 3.0f };
+    static const double beats[8] = { 0.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25 };
+    v.lfoAmt = sc.ldepth.load() * dr[juce::jlimit (0, 2, sc.ldr.load())];
+    v.lfoSemi = 0.0f;
+    v.lfoEnd = 0.0f;
+    if (v.lfoAmt < 1.0e-4f)
+    {
+        v.lfoOn = false;
+        return;
+    }
+    v.lfoOn = true;
+    const int sy = juce::jlimit (0, 7, sc.lsync.load());
+    if (sy > 0)
+    {
+        v.lfoInc = (double) bpmParam->load() / 60.0 / beats[sy] / hostRate;
+        v.lfoPh = ((double) (barCount - 1) * 4.0 + clockPos / barLen * 4.0) / beats[sy];
+    }
+    else
+    {
+        v.lfoInc = (double) sc.lrate.load() * rr[juce::jlimit (0, 2, sc.lrange.load())] / hostRate;
+        v.lfoPh += v.lfoAdv;
+    }
+    v.lfoAdv = (double) n * v.lfoInc;
+
+    const int shape = sc.lshape.load();
+    const int cyc = (int) std::floor (v.lfoPh);
+    if (cyc != v.lfoCycle)
+    {
+        v.lfoCycle = cyc;
+        v.rndA = v.rndB;
+        v.lfoRng ^= v.lfoRng << 13; v.lfoRng ^= v.lfoRng >> 17; v.lfoRng ^= v.lfoRng << 5;
+        v.rndB = (float) (v.lfoRng & 0xFFFFFFu) / 8388608.0f - 1.0f;
+    }
+    const int tgt = sc.ltgt.load();
+    if (tgt == 2)
+        v.lfoSemi = lfoShapeAt (v.lfoPh + 0.5 * v.lfoAdv, shape, v.rndA, v.rndB) * v.lfoAmt;
+    else if (tgt >= 3)
+        v.lfoEnd = lfoShapeAt (v.lfoPh + v.lfoAdv, shape, v.rndA, v.rndB);
+}
+
 void X4Processor::applyFilter (Voice& v, const Scene& sc, float* b0, float* b1, int n)
 {
     const int type = sc.ftype.load();
@@ -716,7 +758,9 @@ void X4Processor::applyFilter (Voice& v, const Scene& sc, float* b0, float* b1, 
     v.cutSm += (cutT - v.cutSm) * 0.25f;
     v.fenvLevel *= std::exp (-(float) n / (juce::jmax (0.02f, sc.fdec.load()) * (float) hostRate));
 
-    const bool bypass = fe < 0.001f && ((type == 0 && v.cutSm > 0.985f) || (type == 1 && v.cutSm < 0.015f));
+    const bool lfoF = v.lfoOn && sc.ltgt.load() == 0;
+    const int lshape = sc.lshape.load();
+    const bool bypass = ! lfoF && fe < 0.001f && ((type == 0 && v.cutSm > 0.985f) || (type == 1 && v.cutSm < 0.015f));
     if (bypass)
     {
         v.flt.reset();
@@ -725,7 +769,9 @@ void X4Processor::applyFilter (Voice& v, const Scene& sc, float* b0, float* b1, 
     for (int off = 0; off < n; off += 32)
     {
         const int m = juce::jmin (32, n - off);
-        const float oct = fe * 5.0f * v.fenvLevel;
+        float oct = fe * 5.0f * v.fenvLevel;
+        if (lfoF)
+            oct += lfoShapeAt (v.lfoPh + (double) off * v.lfoInc, lshape, v.rndA, v.rndB) * v.lfoAmt * 2.0f;
         const float fc = 20.0f * std::pow (1000.0f, v.cutSm) * std::pow (2.0f, oct);
         v.flt.setup (fc, res, hostRate);
         for (int i = off; i < off + m; ++i)
@@ -770,6 +816,7 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
 
         const Scene& sc = tr.scenes[tr.cur.load()];
         const SampleData* d = sc.data.get();
+        lfoPrepare (v, sc, n, barLen);
 
         juce::FloatVectorOperations::clear (tb0, n);
         juce::FloatVectorOperations::clear (tb1, n);
@@ -871,11 +918,16 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
             const float vol = tr.mute.load() ? 0.0f : tr.volume.load();
             const float v0 = v.lastVol;
             float pk = 0.0f;
+            const bool lfoV = v.lfoOn && sc.ltgt.load() == 1;
+            const float lfoAmtV = juce::jmin (1.0f, v.lfoAmt);
+            const int lfoSh = sc.lshape.load();
             for (int i = 0; i < n; ++i)
             {
                 if (v.fd < fdTarget)      v.fd = juce::jmin (fdTarget, v.fd + fdStep);
                 else if (v.fd > fdTarget) v.fd = juce::jmax (fdTarget, v.fd - fdStep);
-                const float g = (v0 + (vol - v0) * (float) (i + 1) / (float) n) * v.fd;
+                float g = (v0 + (vol - v0) * (float) (i + 1) / (float) n) * v.fd;
+                if (lfoV)
+                    g *= 1.0f - lfoAmtV * 0.5f * (1.0f - lfoShapeAt (v.lfoPh + (double) i * v.lfoInc, lfoSh, v.rndA, v.rndB));
                 o0[i] = tb0[i] * g;
                 o1[i] = tb1[i] * g;
                 pk = juce::jmax (pk, std::abs (o0[i]), std::abs (o1[i]));
@@ -945,6 +997,11 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
         float sendNow[kBuses];
         for (int b = 0; b < kBuses; ++b)
             sendNow[b] = sc.send[b].load();
+        if (v.lfoOn && sc.ltgt.load() >= 3)
+        {
+            const int b = juce::jlimit (0, kBuses - 1, sc.ltgt.load() - 3);
+            sendNow[b] = juce::jlimit (0.0f, 1.0f, sendNow[b] + v.lfoEnd * v.lfoAmt * 0.5f);
+        }
 
         if (! live[t])
         {
@@ -985,6 +1042,15 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
 void X4Processor::renderBuses (float* L, float* R, int n, const float* keyPk)
 {
     const double bpm = (double) bpmParam->load();
+    // musical position (beats) at the start of this chunk, for synced effects; free-runs when the transport is stopped
+    double beat0;
+    if (running.load())
+        beat0 = (double) (barCount - 1) * 4.0 + clockPos / (240.0 / bpm * hostRate) * 4.0;
+    else
+    {
+        beat0 = fxFreeBeat;
+        fxFreeBeat += (double) n * bpm / 60.0 / hostRate;
+    }
     float* w0 = fxTmp.getWritePointer (0);
     float* w1 = fxTmp.getWritePointer (1);
 
@@ -1034,6 +1100,12 @@ void X4Processor::renderBuses (float* L, float* R, int n, const float* keyPk)
                 st.inst[s].dist.process (a0, a1, w0, w1, n, mode, pv);
             else if (type == fx::Lofi)
                 st.inst[s].lofi.process (a0, a1, w0, w1, n, mode, pv);
+            else if (type == fx::Tremolo)
+                st.inst[s].trem.process (a0, a1, w0, w1, n, mode, pv, beat0, bpm);
+            else if (type == fx::Slicer)
+                st.inst[s].slicer.process (a0, a1, w0, w1, n, mode, pv, beat0, bpm);
+            else if (type == fx::Granular)
+                st.inst[s].gran.process (a0, a1, w0, w1, n, mode, pv);
 
             const float mix = juce::jlimit (0.0f, 1.0f, sl.mix.load());
             float wp = 0.0f;
@@ -1137,7 +1209,7 @@ void X4Processor::renderResample (Voice& v, const SampleData& d, const Scene& sc
     double rate = d.rate / hostRate;
     if (loop && sc.stretch.load() != StretchOff)      // varispeed, or time-stretch that is out of range
         rate = (double) rl / ((double) juce::jmax (1, sc.bars.load()) * barLen);
-    rate *= std::pow (2.0, sc.pitch.load() / 12.0);
+    rate *= std::pow (2.0, (sc.pitch.load() + v.lfoSemi) / 12.0);
     const double step = rev ? -rate : rate;
 
     if (loop && (v.pos < (double) lo || v.pos >= (double) hi))          // region was moved under the playhead
@@ -1199,7 +1271,7 @@ void X4Processor::renderStretch (Voice& v, const SampleData& d, const Scene& sc,
     const float* c1 = d.buf.getNumChannels() > 1 ? d.buf.getReadPointer (1) + reg.lo : c0;
 
     const double r = juce::jlimit (0.25, 4.0, (double) rl / ((double) juce::jmax (1, sc.bars.load()) * barLen));
-    const float transpose = (float) (d.rate / hostRate * std::pow (2.0, sc.pitch.load() / 12.0));
+    const float transpose = (float) (d.rate / hostRate * std::pow (2.0, (sc.pitch.load() + v.lfoSemi) / 12.0));
     if (transpose != v.lastTranspose)
     {
         v.stretch.setTransposeFactor (transpose);
@@ -1423,6 +1495,8 @@ bool X4Processor::getNorm (int t, int q, int k, float& out)
     if ((q == 1 || q == 2) && k < 2) { out = sc.send[(q - 1) * 2 + k].load(); return true; }
     if (q == 1 && k == 2) { out = sc.cut.load(); return true; }
     if (q == 1 && k == 3) { out = juce::jlimit (0.0f, 1.0f, (sc.res.load() - 0.5f) / 17.5f); return true; }
+    if (q == 2 && k == 2) { out = juce::jlimit (0.0f, 1.0f, std::log (sc.lrate.load() / 0.05f) / std::log (400.0f)); return true; }
+    if (q == 2 && k == 3) { out = sc.ldepth.load(); return true; }
     return false;                                 // sends / LFO arrive with the effects stage
 }
 
@@ -1443,6 +1517,10 @@ void X4Processor::setNorm (int t, int q, int k, float x)
         sc.cut = x;
     else if (q == 1 && k == 3)
         sc.res = 0.5f + x * 17.5f;
+    else if (q == 2 && k == 2)
+        sc.lrate = 0.05f * std::pow (400.0f, x);
+    else if (q == 2 && k == 3)
+        sc.ldepth = x;
 }
 
 void X4Processor::ccIn (int cc, int value)
@@ -1741,6 +1819,13 @@ void X4Processor::getStateInformation (juce::MemoryBlock& destData)
             se->setAttribute ("fenv", (double) sc.fenv.load());
             se->setAttribute ("fdec", (double) sc.fdec.load());
             se->setAttribute ("rev", (int) sc.rev.load());
+            se->setAttribute ("ltgt", sc.ltgt.load());
+            se->setAttribute ("lshape", sc.lshape.load());
+            se->setAttribute ("lsync", sc.lsync.load());
+            se->setAttribute ("lrange", sc.lrange.load());
+            se->setAttribute ("ldr", sc.ldr.load());
+            se->setAttribute ("lrate", (double) sc.lrate.load());
+            se->setAttribute ("ldepth", (double) sc.ldepth.load());
             for (int b = 0; b < kBuses; ++b)
                 se->setAttribute ("send" + juce::String (b), (double) sc.send[b].load());
             se->setAttribute ("sckey", sc.scKey.load());
@@ -1879,6 +1964,13 @@ void X4Processor::setStateInformation (const void* data, int sizeInBytes)
             sc.fenv = (float) se->getDoubleAttribute ("fenv", 0.0);
             sc.fdec = (float) se->getDoubleAttribute ("fdec", 0.3);
             sc.rev = se->getIntAttribute ("rev", 0) != 0;
+            sc.ltgt = juce::jlimit (0, 6, se->getIntAttribute ("ltgt", 0));
+            sc.lshape = juce::jlimit (0, 5, se->getIntAttribute ("lshape", 0));
+            sc.lsync = juce::jlimit (0, 7, se->getIntAttribute ("lsync", 0));
+            sc.lrange = juce::jlimit (0, 2, se->getIntAttribute ("lrange", 1));
+            sc.ldr = juce::jlimit (0, 2, se->getIntAttribute ("ldr", 1));
+            sc.lrate = (float) se->getDoubleAttribute ("lrate", 1.0);
+            sc.ldepth = (float) se->getDoubleAttribute ("ldepth", 0.0);
             for (int b = 0; b < kBuses; ++b)
                 sc.send[b] = (float) se->getDoubleAttribute ("send" + juce::String (b), 0.0);
             sc.scKey = juce::jlimit (-1, kTracks - 1, se->getIntAttribute ("sckey", -1));

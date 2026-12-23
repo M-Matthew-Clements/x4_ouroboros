@@ -51,6 +51,13 @@ struct Scene
     std::atomic<int> scKey { -1 }, scMode { 0 };           // key track (-1 = off), 0 duck / 1 gate
     std::atomic<float> scTh { 0.35f }, scAm { 0.8f }, scAt { 0.1f }, scRl { 0.35f }, scHd { 0.0f };
 
+    // stage 4c: LFO
+    std::atomic<int> ltgt { 0 };           // 0 filter, 1 volume, 2 pitch, 3..6 send A-D
+    std::atomic<int> lshape { 0 };         // 0 sine, 1 triangle, 2 square, 3 saw, 4 smooth random, 5 sample & hold
+    std::atomic<int> lsync { 0 };          // 0 free (Hz), 1..7 = 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/16 (locked to the bar clock)
+    std::atomic<int> lrange { 1 }, ldr { 1 };   // rate range (slow / normal / fast), depth range (low / normal / high)
+    std::atomic<float> lrate { 1.0f }, ldepth { 0.0f };
+
     std::atomic<float> send[kBuses];           // per-scene send levels to buses A-D
     Scene() { for (auto& s : send) s = 0.0f; }
 
@@ -64,8 +71,25 @@ struct Scene
         ftype = o.ftype.load(); cut = o.cut.load(); res = o.res.load(); fenv = o.fenv.load(); fdec = o.fdec.load();
         rev = o.rev.load(); scKey = o.scKey.load(); scMode = o.scMode.load(); scTh = o.scTh.load();
         scAm = o.scAm.load(); scAt = o.scAt.load(); scRl = o.scRl.load(); scHd = o.scHd.load();
+        ltgt = o.ltgt.load(); lshape = o.lshape.load(); lsync = o.lsync.load(); lrange = o.lrange.load();
+        ldr = o.ldr.load(); lrate = o.lrate.load(); ldepth = o.ldepth.load();
     }
 };
+
+// LFO waveform at phase ph (cycles). a / b are the previous / current random values for shapes 4 and 5.
+inline float lfoShapeAt (double ph, int shape, float a, float b)
+{
+    const float f = (float) (ph - std::floor (ph));
+    switch (shape)
+    {
+        case 0:  return std::sin (6.2831853f * f);
+        case 1:  return f < 0.5f ? 4.0f * f - 1.0f : 3.0f - 4.0f * f;
+        case 2:  return f < 0.5f ? 1.0f : -1.0f;
+        case 3:  return 2.0f * f - 1.0f;
+        case 4:  { const float s = f * f * (3.0f - 2.0f * f); return a + (b - a) * s; }
+        default: return b;
+    }
+}
 
 // One effect in a bus. Parameters are stored in real units (see fx::def).
 struct FxSlot
@@ -244,6 +268,11 @@ private:
         float lastVol = 0.0f, lastTranspose = 0.0f, fd = 1.0f;
         float cutSm = 1.0f, fenvLevel = 0.0f, scGain = 1.0f;
         float sendLast[kBuses] = { 0, 0, 0, 0 };
+        bool lfoOn = false;                      // stage 4c LFO state (audio thread)
+        double lfoPh = 0.0, lfoInc = 0.0, lfoAdv = 0.0;
+        float lfoAmt = 0.0f, lfoSemi = 0.0f, lfoEnd = 0.0f, rndA = 0.0f, rndB = 0.0f;
+        int lfoCycle = -1;
+        unsigned lfoRng = 2463534242u;
         bool scOpen = false, reversed = false;
         int scSince = 1000000;
         std::vector<float> rs0, rs1;            // reversed pre-roll for time-stretch
@@ -263,6 +292,7 @@ private:
     void spawnShot (Voice& v, const Scene& sc, const SampleData& d, int slice, int delay);
     void renderShot (Shot& s, float* b0, float* b1, int n);
     void applyFilter (Voice& v, const Scene& sc, float* b0, float* b1, int n);
+    void lfoPrepare (Voice& v, const Scene& sc, int n, double barLen);
     static EnvP makeEnvP (const Scene& sc, double sr);
     bool wantsStretch (Voice& v, const Track& tr, const Scene& sc, const SampleData& d, double barLen);
     static bool effLoop (const Track& tr, const Scene& sc);
@@ -293,7 +323,7 @@ private:
     juce::SmoothedValue<float> masterGain;
 
     double hostRate = 44100.0;
-    double clockPos = 0.0;
+    double clockPos = 0.0, fxFreeBeat = 0.0;
     int barCount = 0;
     bool needBar = false, wasRunning = false;
     std::atomic<bool> running { false };

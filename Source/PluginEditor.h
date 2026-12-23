@@ -109,6 +109,16 @@ private:
 };
 
 // Detail editor for the active track's current scene.
+// Shape preview of the LFO of the scene being edited.
+class LfoView : public juce::Component
+{
+public:
+    explicit LfoView (X4Processor& p) : proc (p) {}
+    void paint (juce::Graphics&) override;
+private:
+    X4Processor& proc;
+};
+
 class TrackEditor : public juce::Component
 {
 public:
@@ -145,8 +155,12 @@ private:
     juce::ComboBox scTargetBox;
     Knob sendK[kBuses];
     juce::Label sendHint;
+    LfoView lfoView;
+    juce::ComboBox lTgtBox, lShapeBox, lSyncBox, lRangeBox, lDrBox;
+    Knob lRate, lDepth;
+    juce::Label lfoHint;
     int scTarget = 0;
-    juce::TextButton modeBtn[3], stepBtn[16], pageBtn[3];
+    juce::TextButton modeBtn[3], stepBtn[16], pageBtn[4];
     juce::ToggleButton revBtn { "Rev" };
     juce::ComboBox scKeyBox, scModeBox;
     ReductionMeter scMeter;
