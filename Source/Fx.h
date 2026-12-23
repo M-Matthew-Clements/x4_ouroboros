@@ -117,21 +117,23 @@ inline const Def& def (int type)
         { "prob",   "Probability",     0.0f,   1.0f,   1.0f,   false, "%",  nullptr },
         { "rep",    "Repeats (stutter)", 0.0f, 5.0f,   1.0f,   false, "",   "1|2|3|4|6|8" },
         { "depth",  "Cut depth",       0.0f,   1.0f,   1.0f,   false, "%",  nullptr } } };
-    static const Def gran { "Granular", "Cloud|Scan|Reverse", 14, {
-        { "size",   "Grain size",      10.0f,  500.0f, 90.0f,  true,  "ms", nullptr },
-        { "dens",   "Density",         1.0f,   100.0f, 20.0f,  true,  "Hz", nullptr },
-        { "pos",    "Position",        0.0f,   1.0f,   0.1f,   false, "%",  nullptr },
-        { "spray",  "Spray",           0.0f,   1.0f,   0.3f,   false, "%",  nullptr },
+    static const Def gran { "Granular", "Cloud|Glitch|Looper", 16, {
+        { "size",   "Grain size",      10.0f,  800.0f, 120.0f, true,  "ms", nullptr },
+        { "dens",   "Density",         0.0f,   1.0f,   0.5f,   false, "%",  nullptr },
+        { "pos",    "Position",        0.0f,   1.0f,   0.15f,  false, "%",  nullptr },
+        { "spray",  "Spray",           0.0f,   1.0f,   0.25f,  false, "%",  nullptr },
         { "pitch",  "Pitch",          -24.0f,  24.0f,  0.0f,   false, "st", nullptr },
         { "pspray", "Pitch spray",     0.0f,   12.0f,  0.0f,   false, "st", nullptr },
-        { "shape",  "Grain shape",     0.0f,   3.0f,   0.0f,   false, "",   "Hann|Gaussian|Triangle|Trapezoid" },
+        { "shape",  "Texture",         0.0f,   1.0f,   0.5f,   false, "%",  nullptr },
         { "rev",    "Reverse chance",  0.0f,   1.0f,   0.0f,   false, "%",  nullptr },
         { "spread", "Stereo spread",   0.0f,   1.0f,   0.7f,   false, "%",  nullptr },
         { "fb",     "Feedback",        0.0f,   0.9f,   0.0f,   false, "%",  nullptr },
-        { "freeze", "Freeze",          0.0f,   1.0f,   0.0f,   false, "",   "Off|Freeze" },
+        { "freeze", "Freeze / hold",   0.0f,   1.0f,   0.0f,   false, "",   "Off|On" },
         { "buf",    "Buffer length",   0.25f,  8.0f,   3.0f,   true,  "s",  nullptr },
-        { "tone",   "Tone",            1000.0f, 20000.0f, 12000.0f, true, "Hz", nullptr },
-        { "scan",   "Scan speed",     -2.0f,   2.0f,   0.1f,   false, "x",  nullptr } } };
+        { "tone",   "Tone",            1000.0f, 20000.0f, 14000.0f, true, "Hz", nullptr },
+        { "space",  "Space (reverb)",  0.0f,   1.0f,   0.0f,   false, "%",  nullptr },
+        { "snap",   "Pitch snap",      0.0f,   5.0f,   0.0f,   false, "",   "Off|Octaves|Octave+5th|Major|Minor|Pentatonic" },
+        { "step",   "Step length", 0.0f, 4.0f, 2.0f,  false, "",   "1/16|1/8|1/4|1/2|1 bar" } } };
     switch (type)
     {
         case Tremolo: return trem;
@@ -1486,10 +1488,14 @@ private:
     bool stepActive = false;
 };
 
-// ---------------------------------------------------------------- granular
+// ---------------------------------------------------------------- granular (Clouds / Microcosm lineage)
 
-// Live granulator with a 8 s stereo buffer. Modes: 0 cloud (grains near a delayed position), 1 scan (position sweeps through the buffer),
-// 2 reverse (all grains play backwards). Freeze stops writing so the buffer can be played as a texture.
+// Modes:
+//   0 Cloud  - Clouds-style granular cloud over an 8 s live buffer (position, size, density, texture, pitch, freeze).
+//   1 Glitch - Microcosm-style tempo-synced slice repeater: each step may fire a slice (looped 1-8 times) taken from the buffer,
+//              optionally reversed / pitched onto a scale.
+//   2 Looper - Microcosm-style micro-loop: every step the last slice is captured and looped (optionally reversed, pitched, shortened).
+// All modes can add a built-in reverb ("Space"), a feedback path and a tone filter.
 class GranularFx
 {
 public:
@@ -1500,143 +1506,321 @@ public:
         sr = sampleRate;
         buf[0].init ((int) (8.2 * sr));
         buf[1].init ((int) (8.2 * sr));
-        for (int s = 0; s < 4; ++s)
-            for (int i = 0; i < kWin; ++i)
-            {
-                const float t = (float) i / (kWin - 1);
-                float w;
-                if (s == 0)      w = 0.5f - 0.5f * std::cos (2.0f * kPi * t);                                  // Hann
-                else if (s == 1) w = std::exp (-0.5f * std::pow ((t - 0.5f) / 0.16f, 2.0f));                  // Gaussian
-                else if (s == 2) w = 1.0f - std::fabs (2.0f * t - 1.0f);                                      // triangle
-                else             w = std::min (1.0f, std::min (t, 1.0f - t) * 6.0f);                          // trapezoid
-                win[s][i] = w;
-            }
+        lb[0].assign ((size_t) (4.2 * sr), 0.0f);
+        lb[1].assign ((size_t) (4.2 * sr), 0.0f);
+        rv.prepare (sr);
+        tmpIn[0].assign (512, 0.0f); tmpIn[1].assign (512, 0.0f);
+        tmpOut[0].assign (512, 0.0f); tmpOut[1].assign (512, 0.0f);
+        shapeBuilt = -1.0f;
         reset();
     }
     void reset()
     {
         buf[0].clear(); buf[1].clear();
+        std::fill (lb[0].begin(), lb[0].end(), 0.0f);
+        std::fill (lb[1].begin(), lb[1].end(), 0.0f);
         for (auto& g : gr) g.on = false;
         rng = Rng();
         timer = 0.0;
-        scanD = -1.0;
         fbS[0] = fbS[1] = lp[0] = lp[1] = lp2[0] = lp2[1] = 0.0f;
         hpx[0] = hpx[1] = 0.0f;
+        lastStep = -1; stepCount = 0; loopLen = 0; loopPos = 0.0; loopInc = 1.0; loopRev = false; loopOn = false;
+        rv.reset();
     }
 
-    void process (const float* inL, const float* inR, float* wetL, float* wetR, int n, int mode, const float* p)
+    // quantise a pitch offset to a scale (0 off, 1 octaves, 2 fifths, 3 major, 4 minor, 5 pentatonic)
+    static float snapPitch (float semis, int snap)
+    {
+        if (snap <= 0)
+            return semis;
+        static const int sets[5][8] = { { 0, -1, -1, -1, -1, -1, -1, -1 }, { 0, 7, -1, -1, -1, -1, -1, -1 },
+                                        { 0, 2, 4, 5, 7, 9, 11, -1 },     { 0, 2, 3, 5, 7, 8, 10, -1 },
+                                        { 0, 2, 4, 7, 9, -1, -1, -1 } };
+        const int* s = sets[std::min (4, snap - 1)];
+        float best = semis, bd = 1.0e9f;
+        const int oct = (int) std::floor (semis / 12.0f);
+        for (int o = oct - 1; o <= oct + 1; ++o)
+            for (int k = 0; k < 8 && s[k] >= 0; ++k)
+            {
+                const float c = (float) (o * 12 + s[k]);
+                if (std::fabs (c - semis) < bd) { bd = std::fabs (c - semis); best = c; }
+            }
+        return best;
+    }
+
+    void process (const float* inL, const float* inR, float* wetL, float* wetR, int n, int mode, const float* p,
+                  double beat0, double bpm)
     {
         mode = std::max (0, std::min (2, mode));
-        const double sizeS = (double) std::max (10.0f, std::min (500.0f, p[0])) * 0.001;
-        const double density = (double) std::max (1.0f, std::min (100.0f, p[1]));
+        const double sizeN = (double) std::max (10.0f, std::min (800.0f, p[0])) * 0.001 * sr;
+        const float dens = std::max (0.0f, std::min (1.0f, p[1]));
         const double bufS = (double) std::max (0.25f, std::min (8.0f, p[11]));
-        const double posN = (double) std::max (0.0f, std::min (1.0f, p[2])) * bufS * sr;       // position (delay behind the write head), samples
+        const double bufN = bufS * sr;
+        const double posN = (double) std::max (0.0f, std::min (1.0f, p[2])) * bufN;
         const float spray = std::max (0.0f, std::min (1.0f, p[3]));
         const float pitch = std::max (-24.0f, std::min (24.0f, p[4]));
         const float pSpray = std::max (0.0f, std::min (12.0f, p[5]));
-        const int shape = std::max (0, std::min (3, (int) std::lround (p[6])));
-        const float revProb = mode == 2 ? 1.0f : std::max (0.0f, std::min (1.0f, p[7]));
+        const float shape = std::max (0.0f, std::min (1.0f, p[6]));
+        const float revProb = std::max (0.0f, std::min (1.0f, p[7]));
         const float spread = std::max (0.0f, std::min (1.0f, p[8]));
         const float fb = std::max (0.0f, std::min (0.9f, p[9]));
         const bool freeze = p[10] > 0.5f;
         const float cTone = coefLP (p[12], sr);
-        const double speed = (double) std::max (-2.0f, std::min (2.0f, p[13]));
-        const double bufN = bufS * sr, sizeN = sizeS * sr;
+        const float space = std::max (0.0f, std::min (1.0f, p[13]));
+        const int snap = std::max (0, std::min (5, (int) std::lround (p[14])));
+        static const double stepB[5] = { 0.25, 0.5, 1.0, 2.0, 4.0 };
+        const double stepBeats = stepB[std::max (0, std::min (4, (int) std::lround (p[15])))];
         const double maxD = std::min (bufN, (double) buf[0].mask - 16.0);
-        const double overlap = density * sizeS;
-        const float gNorm = 1.0f / std::sqrt (std::max (1.0f, (float) overlap) * 0.75f);
-        const double period = sr / density;
-        if (scanD < 0.0)
-            scanD = std::max (200.0, posN);
-        const float hpC = coefLP (20.0f, sr);
+        const double bpmSec = bpm / 60.0;
+        const double stepSamples = stepBeats / bpmSec * sr;
+        buildWindow (shape);
 
-        for (int i = 0; i < n; ++i)
+        // Cloud: density 0..1 -> 0.7 .. 90 grains per second; above 0.5 the timing becomes increasingly random (Clouds' "density" behaviour)
+        const double rate = 0.7 * std::pow (130.0, (double) dens);
+        const double period = sr / rate;
+        const double jit = dens < 0.5f ? 0.1 : 0.1 + 1.6 * (double) (dens - 0.5f);
+        const double overlap = rate * sizeN / sr;
+        const float gNorm = std::pow (std::max (1.0f, (float) overlap * 0.75f), -0.7f);
+        const float hpC = coefLP (20.0f, sr);
+        const bool haveBeat = bpm > 1.0;
+
+        float* gL = tmpIn[0].data();
+        float* gR = tmpIn[1].data();
+        for (int i0 = 0; i0 < n; i0 += 512)
         {
-            // ---- schedule grains
-            timer -= 1.0;
-            if (timer <= 0.0)
+            const int m = std::min (512, n - i0);
+            for (int i = 0; i < m; ++i)
             {
-                timer += period * (0.75 + 0.5 * (double) (rng.next() * 0.5f + 0.5f));        // slightly irregular, avoids a metallic pulse
-                Grain* g = nullptr;
-                for (auto& c : gr) if (! c.on) { g = &c; break; }
-                if (g != nullptr)
+                const int ii = i0 + i;
+                // ---------------- scheduling
+                if (mode == 0)
                 {
-                    const double centre = mode == 1 ? scanD : std::max (posN, 64.0);
-                    double d0 = centre + (double) spray * (double) rng.next() * 0.5 * bufN * 0.5;
-                    const bool rv = (rng.next() * 0.5f + 0.5f) < revProb;
-                    const float semis = pitch + pSpray * rng.next();
-                    double inc = std::pow (2.0, (double) semis / 12.0);
-                    // keep the grain inside the recorded area for its whole life
-                    const double len = std::max (64.0, sizeN / (inc > 1.0 ? 1.0 : 1.0));
-                    const double travel = rv ? len * (1.0 + inc) : len * (1.0 - inc);      // change of delay over the grain
-                    if (rv) d0 = std::max (d0, 16.0);
-                    else if (travel < 0.0) d0 = std::max (d0, -travel + 16.0);
-                    d0 = std::max (16.0, std::min (d0, maxD - std::max (0.0, travel) - 16.0));
-                    g->on = true;
-                    g->d = d0;
-                    g->dd = rv ? 1.0 + inc : 1.0 - inc;
-                    g->age = 0.0;
-                    g->len = len;
-                    const float pan = spread * rng.next();
-                    g->gl = std::min (1.0f, 1.0f - pan);
-                    g->gr = std::min (1.0f, 1.0f + pan);
+                    timer -= 1.0;
+                    if (timer <= 0.0)
+                    {
+                        timer += period * (1.0 - 0.5 * jit + jit * (double) (rng.next() * 0.5f + 0.5f));
+                        spawn (posN, spray, bufN, maxD, sizeN, pitch, pSpray, snap, revProb, spread, 1, false);
+                    }
                 }
-            }
-            // ---- scan head
-            if (mode == 1)
-            {
-                scanD += freeze ? -speed : (1.0 - speed);
-                if (scanD > maxD - 0.3 * sr) scanD = 200.0;
-                if (scanD < 200.0) scanD = maxD - 0.3 * sr;
-            }
-            // ---- sum grains
-            float oL = 0.0f, oR = 0.0f;
-            for (auto& g : gr)
-            {
-                if (! g.on)
-                    continue;
-                const float t = (float) (g.age / g.len);
-                if (t >= 1.0f || g.d < 3.0 || g.d > maxD)
+                else if (haveBeat)
                 {
-                    g.on = false;
-                    continue;
+                    const double beat = beat0 + (double) ii * bpmSec / sr;
+                    const long long step = (long long) std::floor (beat / stepBeats);
+                    if (step != lastStep)
+                    {
+                        lastStep = step;
+                        if (mode == 1)
+                        {
+                            if ((rng.next() * 0.5f + 0.5f) < 0.3f + 0.7f * dens)
+                            {
+                                const int reps = 1 << (int) ((rng.next() * 0.5f + 0.5f) * (1.0f + 3.0f * dens) * 0.999f);   // 1,2,4,8 - busier when dense
+                                const double len = std::max (96.0, stepSamples / (double) reps);
+                                spawn (posN, spray, bufN, maxD, len, pitch, pSpray, snap, revProb, spread, reps, true);
+                            }
+                        }
+                        else
+                        {
+                            // density sets how often the loop is refreshed: every 8 steps (0) .. every step (1)
+                            const int every = std::max (1, (int) std::lround (std::pow (8.0, 1.0 - (double) dens)));
+                            if (++stepCount >= every || ! loopOn)
+                            {
+                                stepCount = 0;
+                                captureLoop (posN, stepSamples, spray, pitch, pSpray, snap, revProb, freeze, maxD);
+                            }
+                        }
+                    }
                 }
-                const float wf = t * (float) (kWin - 1);
-                const int wi = (int) wf;
-                const float w = win[shape][wi] + (win[shape][std::min (wi + 1, kWin - 1)] - win[shape][wi]) * (wf - (float) wi);
-                const float d = (float) g.d;
-                oL += buf[0].tapFrac (std::max (3.0f, d)) * w * g.gl;
-                oR += buf[1].tapFrac (std::max (3.0f, d)) * w * g.gr;
-                g.d += g.dd + (freeze ? -1.0 : 0.0);        // frozen: the write head stands still, so the delay stops growing
-                g.age += 1.0;
+                // ---------------- grains
+                float oL = 0.0f, oR = 0.0f;
+                for (auto& g : gr)
+                {
+                    if (! g.on)
+                        continue;
+                    float t = (float) (g.age / g.len);
+                    if (t >= 1.0f)
+                    {
+                        if (g.loops > 1) { --g.loops; g.age = 0.0; g.d = g.d0; t = 0.0f; }
+                        else { g.on = false; continue; }
+                    }
+                    if (g.d < 3.0 || g.d > maxD) { g.on = false; continue; }
+                    float w;
+                    if (g.sharp)
+                    {
+                        const float fade = (float) std::min (0.5, 0.003 * sr / g.len);
+                        w = std::min (1.0f, std::min (t, 1.0f - t) / std::max (fade, 1.0e-4f));
+                    }
+                    else
+                    {
+                        const float wf = t * (float) (kWin - 1);
+                        const int wi = (int) wf;
+                        w = win[wi] + (win[std::min (wi + 1, kWin - 1)] - win[wi]) * (wf - (float) wi);
+                    }
+                    const float d = (float) g.d;
+                    oL += buf[0].tapFrac (std::max (3.0f, d)) * w * g.gl;
+                    oR += buf[1].tapFrac (std::max (3.0f, d)) * w * g.gr;
+                    g.d += g.dd + (freeze ? -1.0 : 0.0);
+                    g.age += 1.0;
+                }
+                const float gn = mode == 0 ? gNorm : 0.8f;
+                oL *= gn;
+                oR *= gn;
+                // ---------------- micro-loop playback
+                if (mode == 2 && loopOn && loopLen > 8)
+                {
+                    const int L = loopLen;
+                    double ps = loopPos;
+                    const int i0i = (int) ps;
+                    const float fr = (float) (ps - (double) i0i);
+                    auto at = [&] (int c, int k) { return lb[c][(size_t) (((k % L) + L) % L)]; };
+                    float s2[2];
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        const float y0 = at (c, i0i - 1), y1 = at (c, i0i), y2 = at (c, i0i + 1), y3 = at (c, i0i + 2);
+                        const float c1 = 0.5f * (y2 - y0), c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3, c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+                        s2[c] = ((c3 * fr + c2) * fr + c1) * fr + y1;
+                    }
+                    const float tt = (float) (ps / (double) L);
+                    const float fade = (float) std::min (0.5, std::max (0.002 * sr, sizeN * 0.1) / (double) L);
+                    const float wl = std::min (1.0f, std::min (tt, 1.0f - tt) / std::max (fade, 1.0e-4f));
+                    const float pan = 0.0f;
+                    oL += s2[0] * wl * (1.0f - pan);
+                    oR += s2[1] * wl * (1.0f + pan);
+                    loopPos += loopRev ? -loopInc : loopInc;
+                    if (loopPos >= (double) L) loopPos -= (double) L;
+                    if (loopPos < 0.0) loopPos += (double) L;
+                }
+                // ---------------- write the buffer (live input plus feedback)
+                if (! freeze)
+                {
+                    buf[0].push (inL[ii] + softClip (fb * fbS[0]));
+                    buf[1].push (inR[ii] + softClip (fb * fbS[1]));
+                }
+                gL[i] = oL;
+                gR[i] = oR;
+                fbS[0] = oL;
+                fbS[1] = oR;
             }
-            oL *= gNorm;
-            oR *= gNorm;
-            // ---- write the buffer (live input plus optional feedback)
-            if (! freeze)
+            // ---------------- built-in reverb, then tone and DC removal
+            if (space > 0.001f)
             {
-                buf[0].push (inL[i] + softClip (fb * fbS[0]));
-                buf[1].push (inR[i] + softClip (fb * fbS[1]));
+                float rp[16];
+                for (int k = 0; k < def (Reverb).numParams; ++k)
+                    rp[k] = def (Reverb).p[k].def;
+                rp[1] = 3.2f;                  // decay
+                rp[4] = 5500.0f;               // damping
+                rv.process (gL, gR, tmpOut[0].data(), tmpOut[1].data(), m, 1, rp);
             }
-            // output tone + DC removal
-            lp[0] += (oL - lp[0]) * cTone; lp2[0] += (lp[0] - lp2[0]) * cTone;
-            lp[1] += (oR - lp[1]) * cTone; lp2[1] += (lp[1] - lp2[1]) * cTone;
-            hpx[0] += (lp2[0] - hpx[0]) * hpC; hpx[1] += (lp2[1] - hpx[1]) * hpC;
-            const float yL = lp2[0] - hpx[0], yR = lp2[1] - hpx[1];
-            fbS[0] = yL; fbS[1] = yR;
-            wetL[i] = yL;
-            wetR[i] = yR;
+            for (int i = 0; i < m; ++i)
+            {
+                float yl = gL[i], yr = gR[i];
+                if (space > 0.001f)
+                {
+                    yl += space * 1.3f * tmpOut[0][(size_t) i];
+                    yr += space * 1.3f * tmpOut[1][(size_t) i];
+                }
+                lp[0] += (yl - lp[0]) * cTone; lp2[0] += (lp[0] - lp2[0]) * cTone;
+                lp[1] += (yr - lp[1]) * cTone; lp2[1] += (lp[1] - lp2[1]) * cTone;
+                hpx[0] += (lp2[0] - hpx[0]) * hpC; hpx[1] += (lp2[1] - hpx[1]) * hpC;
+                wetL[i0 + i] = lp2[0] - hpx[0];
+                wetR[i0 + i] = lp2[1] - hpx[1];
+            }
         }
     }
 
 private:
     static constexpr int kWin = 1024;
-    struct Grain { bool on = false; double d = 0, dd = 1, age = 0, len = 1; float gl = 1, gr = 1; };
-    double sr = 48000.0, timer = 0.0, scanD = -1.0;
+    struct Grain { bool on = false, sharp = false; double d = 0, d0 = 0, dd = 1, age = 0, len = 1; int loops = 1; float gl = 1, gr = 1; };
+
+    void buildWindow (float s)
+    {
+        if (std::fabs (s - shapeBuilt) < 0.002f)
+            return;
+        shapeBuilt = s;
+        for (int i = 0; i < kWin; ++i)
+        {
+            const float t = (float) i / (kWin - 1);
+            const float hann = 0.5f - 0.5f * std::cos (2.0f * kPi * t);
+            if (s < 0.5f)
+            {
+                const float gauss = std::exp (-0.5f * std::pow ((t - 0.5f) / 0.14f, 2.0f));
+                win[i] = gauss + (hann - gauss) * (s * 2.0f);
+            }
+            else
+            {
+                const float a = 1.0f - (s - 0.5f) * 2.0f * 0.96f;       // tukey fade fraction 1 .. 0.04
+                const float e = a * 0.5f;
+                win[i] = t < e ? 0.5f - 0.5f * std::cos (kPi * t / e) : t > 1.0f - e ? 0.5f - 0.5f * std::cos (kPi * (1.0f - t) / e) : 1.0f;
+            }
+        }
+    }
+
+    void spawn (double posN, float spray, double bufN, double maxD, double len, float pitch, float pSpray, int snap,
+                float revProb, float spread, int loops, bool sharp)
+    {
+        Grain* g = nullptr;
+        for (auto& c : gr) if (! c.on) { g = &c; break; }
+        if (g == nullptr)
+            return;
+        double d0 = std::max (posN, 64.0) + (double) spray * (double) (rng.next() * 0.5f + 0.5f) * 0.5 * bufN;
+        const bool rv = (rng.next() * 0.5f + 0.5f) < revProb;
+        float semis = pitch + (pSpray > 0.0f ? snapPitch (pSpray * rng.next(), snap) : 0.0f);
+        if (pSpray <= 0.0f && snap > 0)
+            semis = snapPitch (pitch, snap);
+        const double inc = std::pow (2.0, (double) semis / 12.0);
+        len = std::max (64.0, len);
+        const double travel = rv ? len * (1.0 + inc) : len * (1.0 - inc);
+        if (! rv && travel < 0.0)
+            d0 = std::max (d0, -travel + 16.0);
+        d0 = std::max (16.0, std::min (d0, maxD - std::max (0.0, travel) - 16.0));
+        g->on = true;
+        g->sharp = sharp;
+        g->d = g->d0 = d0;
+        g->dd = rv ? 1.0 + inc : 1.0 - inc;
+        g->age = 0.0;
+        g->len = len;
+        g->loops = loops;
+        const float pan = spread * rng.next();
+        g->gl = std::min (1.0f, 1.0f - pan);
+        g->gr = std::min (1.0f, 1.0f + pan);
+    }
+
+    void captureLoop (double posN, double stepSamples, float spray, float pitch, float pSpray, int snap, float revProb, bool hold, double maxD)
+    {
+        if (hold && loopOn)
+            return;
+        double L = stepSamples;
+        const float r = rng.next() * 0.5f + 0.5f;
+        if (r < spray * 0.7f)                       // spray shortens the loop to 1/2 or 1/4 of the step (micro-loops)
+            L *= ((rng.next() * 0.5f + 0.5f) < 0.5f ? 0.5 : 0.25);
+        L = std::min (L, (double) lb[0].size() - 8.0);
+        const int Li = std::max (64, (int) L);
+        const double off = std::max (0.0, std::min (posN, maxD - (double) Li - 16.0));       // position shifts the captured window back in time
+        for (int j = 0; j < Li; ++j)
+        {
+            const float dd = (float) (off + (double) (Li - j));
+            lb[0][(size_t) j] = buf[0].tapFrac (std::max (3.0f, dd));
+            lb[1][(size_t) j] = buf[1].tapFrac (std::max (3.0f, dd));
+        }
+        loopLen = Li;
+        loopPos = 0.0;
+        const float semis = pitch + (pSpray > 0.0f ? snapPitch (pSpray * rng.next(), snap) : 0.0f);
+        loopInc = std::pow (2.0, (double) (pSpray <= 0.0f && snap > 0 ? snapPitch (pitch, snap) : semis) / 12.0);
+        loopRev = (rng.next() * 0.5f + 0.5f) < revProb;
+        if (loopRev) loopPos = (double) Li - 1.0;
+        loopOn = true;
+    }
+
+    double sr = 48000.0, timer = 0.0, loopPos = 0.0, loopInc = 1.0;
+    long long lastStep = -1;
+    int loopLen = 0, stepCount = 0;
+    bool loopRev = false, loopOn = false;
+    float shapeBuilt = -1.0f;
     Line buf[2];
+    std::vector<float> lb[2], tmpIn[2], tmpOut[2];
     Grain gr[kGrains];
-    float win[4][kWin] {};
+    float win[kWin] {};
     float fbS[2] {}, lp[2] {}, lp2[2] {}, hpx[2] {};
+    ReverbFx rv;
     Rng rng;
 };
 

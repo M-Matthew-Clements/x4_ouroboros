@@ -125,6 +125,8 @@ struct Track
     std::atomic<float> envLevel { 0.0f };  // live envelope level for the UI
     std::atomic<float> scReduction { 1.0f };   // sidechain gain (1 = untouched)
     std::atomic<int> startNow { -1 };      // pad request: start this scene immediately
+    std::atomic<float> lfoVal { 0.0f }, lfoPhase { 0.0f }, lfoRA { 0.0f }, lfoRB { 0.0f };   // live LFO state for the UI
+    std::atomic<bool> lfoActive { false };
 };
 
 class X4Processor : public juce::AudioProcessor

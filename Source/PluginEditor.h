@@ -156,7 +156,7 @@ private:
     Knob sendK[kBuses];
     juce::Label sendHint;
     LfoView lfoView;
-    juce::ComboBox lTgtBox, lShapeBox, lSyncBox, lRangeBox, lDrBox;
+    juce::ComboBox lTgtBox, lShapeBox, lSyncBox;
     Knob lRate, lDepth;
     juce::Label lfoHint;
     int scTarget = 0;

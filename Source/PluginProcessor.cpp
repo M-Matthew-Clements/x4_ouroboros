@@ -711,7 +711,7 @@ void X4Processor::renderShot (Shot& s, float* b0, float* b1, int n)
 
 void X4Processor::lfoPrepare (Voice& v, const Scene& sc, int n, double barLen)
 {
-    static const float dr[3] = { 0.25f, 1.0f, 3.0f }, rr[3] = { 0.2f, 1.0f, 3.0f };
+    static const float dr[3] = { 1.0f, 1.0f, 1.0f }, rr[3] = { 1.0f, 1.0f, 1.0f };   // ranges retired: depth and rate cover the full span
     static const double beats[8] = { 0.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25 };
     v.lfoAmt = sc.ldepth.load() * dr[juce::jlimit (0, 2, sc.ldr.load())];
     v.lfoSemi = 0.0f;
@@ -746,7 +746,7 @@ void X4Processor::lfoPrepare (Voice& v, const Scene& sc, int n, double barLen)
     }
     const int tgt = sc.ltgt.load();
     if (tgt == 2)
-        v.lfoSemi = lfoShapeAt (v.lfoPh + 0.5 * v.lfoAdv, shape, v.rndA, v.rndB) * v.lfoAmt;
+        v.lfoSemi = lfoShapeAt (v.lfoPh + 0.5 * v.lfoAdv, shape, v.rndA, v.rndB) * v.lfoAmt * v.lfoAmt * 12.0f;
     else if (tgt >= 3)
         v.lfoEnd = lfoShapeAt (v.lfoPh + v.lfoAdv, shape, v.rndA, v.rndB);
 }
@@ -771,7 +771,7 @@ void X4Processor::applyFilter (Voice& v, const Scene& sc, float* b0, float* b1, 
         const int m = juce::jmin (32, n - off);
         float oct = fe * 5.0f * v.fenvLevel;
         if (lfoF)
-            oct += lfoShapeAt (v.lfoPh + (double) off * v.lfoInc, lshape, v.rndA, v.rndB) * v.lfoAmt * 2.0f;
+            oct += lfoShapeAt (v.lfoPh + (double) off * v.lfoInc, lshape, v.rndA, v.rndB) * v.lfoAmt * 3.0f;
         const float fc = 20.0f * std::pow (1000.0f, v.cutSm) * std::pow (2.0f, oct);
         v.flt.setup (fc, res, hostRate);
         for (int i = off; i < off + m; ++i)
@@ -817,6 +817,14 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
         const Scene& sc = tr.scenes[tr.cur.load()];
         const SampleData* d = sc.data.get();
         lfoPrepare (v, sc, n, barLen);
+        {
+            const double pm = v.lfoPh + 0.5 * v.lfoAdv;
+            tr.lfoActive = v.lfoOn;
+            tr.lfoVal = v.lfoOn ? lfoShapeAt (pm, sc.lshape.load(), v.rndA, v.rndB) : 0.0f;
+            tr.lfoPhase = (float) (pm - std::floor (pm));
+            tr.lfoRA = v.rndA;
+            tr.lfoRB = v.rndB;
+        }
 
         juce::FloatVectorOperations::clear (tb0, n);
         juce::FloatVectorOperations::clear (tb1, n);
@@ -1105,7 +1113,7 @@ void X4Processor::renderBuses (float* L, float* R, int n, const float* keyPk)
             else if (type == fx::Slicer)
                 st.inst[s].slicer.process (a0, a1, w0, w1, n, mode, pv, beat0, bpm);
             else if (type == fx::Granular)
-                st.inst[s].gran.process (a0, a1, w0, w1, n, mode, pv);
+                st.inst[s].gran.process (a0, a1, w0, w1, n, mode, pv, beat0, bpm);
 
             const float mix = juce::jlimit (0.0f, 1.0f, sl.mix.load());
             float wp = 0.0f;

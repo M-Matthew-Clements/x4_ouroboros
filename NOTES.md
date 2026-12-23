@@ -141,3 +141,15 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - Slicer Reverse plays the previous step backwards, so it is one step late by design.
 - Standalone tests: /home/claude/fxtest3.cpp (4b), fxtest4.cpp (4c). Headless editor/engine test: /home/claude/test (rebuild if the workspace resets).
 - Next: 4d master section (EQ, compressor, limiter) on the FX BUSES page.
+
+## Stage 4c revision (LFO feedback, granular rebuild)
+- LFO: the rate-range and depth-range selectors are gone (fields remain in saved state but are ignored). Rate 0.05-50 Hz, depth 0-1 with
+  per-target scaling: filter +/-3 oct, volume 0-100 %, pitch depth^2 x 12 st, sends +/-0.5. The LFO view shows the live value in the
+  target's units, a moving cursor on the shape, the phase and a bipolar level bar (audio thread -> UI via Track::lfoVal/lfoPhase/lfoRA/lfoRB).
+- Granular rebuilt (modes Cloud | Glitch | Looper), 16 parameters:
+  - Cloud: Clouds-style. Density 0-1 (0.7-90 grains/s, timing gets random above 50 %), texture morphs the grain window gaussian -> hann -> near-rectangular,
+    position/spray over an 8 s buffer, pitch + pitch spray with scale snap (octaves, octave+5th, major, minor, pentatonic), reverse chance, spread, feedback, freeze.
+  - Glitch: Microcosm-style. Each tempo-synced step may fire a slice (looped 1/2/4/8 times, busier at high density) from the buffer, with reverse / pitch / snap.
+  - Looper: Microcosm-style micro-loop. The last step-length slice is captured and looped; density sets how often it is refreshed (every 8 steps .. every step),
+    spray shortens loops to 1/2 or 1/4, hold keeps the loop.
+  - Space adds a built-in hall reverb, Tone filters the output.

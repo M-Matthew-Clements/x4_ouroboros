@@ -509,21 +509,15 @@ TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p), envView (p), lfo
         static const char* tg[7] = { "Target: Filter", "Target: Volume", "Target: Pitch", "Target: Send A", "Target: Send B", "Target: Send C", "Target: Send D" };
         static const char* sh[6] = { "Shape: Sine", "Shape: Triangle", "Shape: Square", "Shape: Saw", "Shape: Smooth random", "Shape: Sample & hold" };
         static const char* sy[8] = { "Rate: Free (Hz)", "Rate: 4 bars", "Rate: 2 bars", "Rate: 1 bar", "Rate: 1/2 bar", "Rate: 1/4 bar", "Rate: 1/8 bar", "Rate: 1/16 bar" };
-        static const char* rg[3] = { "Rate range: Slow", "Rate range: Normal", "Rate range: Fast" };
-        static const char* dr[3] = { "Depth range: Low", "Depth range: Normal", "Depth range: High" };
         for (int i = 0; i < 7; ++i) lTgtBox.addItem (tg[i], i + 1);
         for (int i = 0; i < 6; ++i) lShapeBox.addItem (sh[i], i + 1);
         for (int i = 0; i < 8; ++i) lSyncBox.addItem (sy[i], i + 1);
-        for (int i = 0; i < 3; ++i) lRangeBox.addItem (rg[i], i + 1);
-        for (int i = 0; i < 3; ++i) lDrBox.addItem (dr[i], i + 1);
         lTgtBox.onChange = [this] { S().ltgt = lTgtBox.getSelectedId() - 1; };
         lShapeBox.onChange = [this] { S().lshape = lShapeBox.getSelectedId() - 1; };
         lSyncBox.onChange = [this] { S().lsync = lSyncBox.getSelectedId() - 1; };
-        lRangeBox.onChange = [this] { S().lrange = lRangeBox.getSelectedId() - 1; };
-        lDrBox.onChange = [this] { S().ldr = lDrBox.getSelectedId() - 1; };
-        for (auto* b : { &lTgtBox, &lShapeBox, &lSyncBox, &lRangeBox, &lDrBox })
+        for (auto* b : { &lTgtBox, &lShapeBox, &lSyncBox })
             addChildComponent (*b);
-        setupKnob (lRate, "Rate", 0.05, 20.0, 0.01, 0.35, [this] (float v) { S().lrate = v; });
+        setupKnob (lRate, "Rate", 0.05, 50.0, 0.01, 0.3, [this] (float v) { S().lrate = v; });
         setupKnob (lDepth, "Depth", 0.0, 1.0, 0.01, 1.0, [this] (float v) { S().ldepth = v; });
         lRate.s.textFromValueFunction = [] (double v) { return juce::String (v, v < 1.0 ? 2 : 1) + " Hz"; };
         lDepth.s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + " %"; };
@@ -533,8 +527,8 @@ TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p), envView (p), lfo
             k->s.setTextBoxIsEditable (false);
         }
         lDepth.s.setDoubleClickReturnValue (true, 0.0);
-        lfoHint.setText ("One LFO per scene. Depth 0 = off. Filter: up to 2 octaves; Volume: tremolo; Pitch: up to 1 semitone "
-                         "at normal range; Sends: pulses the send level. A synced rate locks to the bar clock. "
+        lfoHint.setText ("One LFO per scene; depth 0 = off. At full depth: filter swings +/-3 octaves, volume 0-100 %, pitch +/-12 semitones "
+                         "(depth is eased, so small settings are gentle vibrato), sends +/-0.5. A synced rate locks to the bar clock. "
                          "Starry Pad bank 3 knobs control rate and depth.", juce::dontSendNotification);
         lfoHint.setColour (juce::Label::textColourId, juce::Colour (0xff9aa6b2));
         lfoHint.setFont (juce::FontOptions (14.0f));
@@ -617,7 +611,7 @@ void TrackEditor::setPage (int p)
         sendK[b].s.setVisible (p2);
     }
     sendHint.setVisible (p2);
-    for (auto* c : std::initializer_list<juce::Component*> { &lTgtBox, &lShapeBox, &lSyncBox, &lRangeBox, &lDrBox, &lRate.l, &lRate.s,
+    for (auto* c : std::initializer_list<juce::Component*> { &lTgtBox, &lShapeBox, &lSyncBox, &lRate.l, &lRate.s,
                                                               &lDepth.l, &lDepth.s, &lfoHint, &lfoView })
         c->setVisible (p3);
     scTargetBox.setVisible (p1);
@@ -731,10 +725,7 @@ void TrackEditor::resized()
         r2.removeFromLeft (20);
         lDepth.l.setBounds (r2.removeFromLeft (54));
         lDepth.s.setBounds (r2);
-        auto r3 = pg.removeFromTop (36);
-        lRangeBox.setBounds (r3.removeFromLeft (200).reduced (3, 2));
-        lDrBox.setBounds (r3.removeFromLeft (210).reduced (3, 2));
-        pg.removeFromTop (4);
+        pg.removeFromTop (8);
         lfoHint.setBounds (pg.removeFromTop (56));
     }
 
@@ -882,11 +873,8 @@ void TrackEditor::refresh()
         selL (lTgtBox, sc.ltgt.load() + 1);
         selL (lShapeBox, sc.lshape.load() + 1);
         selL (lSyncBox, sc.lsync.load() + 1);
-        selL (lRangeBox, sc.lrange.load() + 1);
-        selL (lDrBox, sc.ldr.load() + 1);
         const bool synced = sc.lsync.load() > 0;
         lRate.s.setEnabled (! synced);
-        lRangeBox.setEnabled (! synced);
         if (! lRate.s.isMouseButtonDown() && std::abs ((float) lRate.s.getValue() - sc.lrate.load()) > 1.0e-4f)
             lRate.s.setValue (sc.lrate.load(), juce::dontSendNotification);
         if (! lDepth.s.isMouseButtonDown() && std::abs ((float) lDepth.s.getValue() - sc.ldepth.load()) > 1.0e-4f)
@@ -946,26 +934,71 @@ void LfoView::paint (juce::Graphics& g)
     g.setColour (juce::Colour (0xff15181c));
     g.fillRoundedRectangle (b, 5.0f);
     const int t = proc.activeTrack.load();
-    const auto& sc = proc.tracks[t].scenes[proc.targetScene (t)];
-    const int shape = sc.lshape.load();
-    const float amt = juce::jlimit (0.0f, 1.0f, sc.ldepth.load());
-    auto in = b.reduced (8.0f, 8.0f);
+    const auto& tr = proc.tracks[t];
+    const auto& sc = tr.scenes[proc.targetScene (t)];
+    const int shape = sc.lshape.load(), tgt = sc.ltgt.load();
+    const float depth = juce::jlimit (0.0f, 1.0f, sc.ldepth.load());
+    const bool live = tr.lfoActive.load();
+    const float v = live ? tr.lfoVal.load() : 0.0f;
+    const float ph = tr.lfoPhase.load();
+
+    // ---- readout (value in the units of the chosen target)
+    juce::String big, small;
+    if (! live)
+    {
+        big = depth < 1.0e-4f ? "off" : "...";
+        small = depth < 1.0e-4f ? "depth is 0" : "waiting for audio";
+    }
+    else if (tgt == 0)       { big = juce::String (v * depth * 3.0f, 2) + " oct"; small = "filter cutoff offset"; }
+    else if (tgt == 1)       { big = juce::String (juce::roundToInt (100.0f * (1.0f - depth * 0.5f * (1.0f - v)))) + " %"; small = "volume"; }
+    else if (tgt == 2)       { big = juce::String (v * depth * depth * 12.0f, 2) + " st"; small = "pitch offset"; }
+    else                     { big = juce::String (v * depth * 0.5f, 2); small = "send " + juce::String::charToString ((juce::juce_wchar) ('A' + tgt - 3)) + " offset"; }
+    if (live && v * depth > 0.0f && tgt != 1)
+        big = "+" + big;
+    auto area = b.reduced (10.0f, 8.0f);
+    auto top = area.removeFromTop (38.0f);
+    g.setColour (juce::Colour (0xffff6a13));
+    g.setFont (juce::FontOptions (30.0f, juce::Font::bold));
+    g.drawText (big, top.removeFromLeft (150.0f), juce::Justification::centredLeft);
+    g.setColour (juce::Colour (0xff9aa6b2));
+    g.setFont (juce::FontOptions (13.0f));
+    g.drawText (small + "   phase " + juce::String (juce::roundToInt (ph * 100.0f)) + " %", top, juce::Justification::centredLeft);
+
+    // ---- bipolar level bar
+    auto bar = area.removeFromBottom (14.0f);
+    area.removeFromBottom (8.0f);
+    g.setColour (juce::Colour (0xff262b32));
+    g.fillRoundedRectangle (bar, 3.0f);
+    const float cx = bar.getCentreX(), half = bar.getWidth() * 0.5f;
+    g.setColour (juce::Colour (0xffff6a13));
+    const float lvl = juce::jlimit (-1.0f, 1.0f, v * depth);
+    g.fillRect (juce::Rectangle<float> (lvl >= 0 ? cx : cx + lvl * half, bar.getY() + 2.0f, std::abs (lvl) * half, bar.getHeight() - 4.0f));
+    g.setColour (juce::Colours::white.withAlpha (0.5f));
+    g.drawVerticalLine ((int) cx, bar.getY(), bar.getBottom());
+
+    // ---- one cycle of the shape with a moving cursor
     g.setColour (juce::Colour (0xff2c333b));
-    g.drawHorizontalLine ((int) in.getCentreY(), in.getX(), in.getRight());
+    g.drawHorizontalLine ((int) area.getCentreY(), area.getX(), area.getRight());
+    const float ra = live ? tr.lfoRA.load() : -0.6f, rb = live ? tr.lfoRB.load() : 0.7f;
+    auto yOf = [&] (float val) { return area.getCentreY() - val * depth * area.getHeight() * 0.5f; };
     juce::Path p;
-    const int steps = 240;
+    const int steps = 200;
     for (int i = 0; i <= steps; ++i)
     {
-        const double ph = 2.0 * (double) i / steps;                 // two cycles
-        const int cyc = (int) std::floor (ph);
-        const float ra = cyc % 2 == 0 ? -0.6f : 0.7f, rb = cyc % 2 == 0 ? 0.7f : -0.4f;
-        const float v = lfoShapeAt (ph, shape, ra, rb) * amt;
-        const float x = in.getX() + in.getWidth() * (float) i / steps;
-        const float y = in.getCentreY() - v * in.getHeight() * 0.5f;
+        const float x = area.getX() + area.getWidth() * (float) i / steps;
+        const float y = yOf (lfoShapeAt ((double) i / steps, shape, ra, rb));
         if (i == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
     }
-    g.setColour (juce::Colour (0xffff6a13));
+    g.setColour (juce::Colour (0xff8a4a1c));
     g.strokePath (p, juce::PathStrokeType (2.0f));
+    if (live)
+    {
+        const float cxp = area.getX() + area.getWidth() * ph;
+        g.setColour (juce::Colours::white.withAlpha (0.35f));
+        g.drawVerticalLine ((int) cxp, area.getY(), area.getBottom());
+        g.setColour (juce::Colour (0xffff6a13));
+        g.fillEllipse (cxp - 5.0f, yOf (v) - 5.0f, 10.0f, 10.0f);
+    }
 }
 
 // ------------------------------------------------------------------ FxPage
