@@ -199,8 +199,18 @@ private:
     X4Processor& proc;
     int bus = 0;
     ComboSync comboSync;
-    juce::TextButton busBtn[kBuses];
+    juce::TextButton busBtn[kBuses + 1];                 // buses A-D plus MASTER
     Knob ret, lim;
+    // master section widgets (shown when the MASTER tab is selected)
+    Knob mk[fx::kMasterParams];
+    juce::ComboBox msel[fx::kMasterParams];
+    juce::Label mTitle[3];
+    ReductionMeter grComp, grLim;
+    juce::Rectangle<int> masterArea[3];
+    bool masterShown = false;
+    void setMasterVisible (bool);
+    void layoutMaster (juce::Rectangle<int> r);
+    void refreshMaster();
     SlotUI ui[2];
     juce::Rectangle<int> slotArea[2];
 

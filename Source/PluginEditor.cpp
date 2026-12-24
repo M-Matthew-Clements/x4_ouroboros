@@ -9,7 +9,8 @@ static juce::String fmtFx (const fx::ParamDef& d, double v)
     if (u == "st")  return (v > 0.005 ? "+" : "") + juce::String (v, 1) + " st";
     if (u == "x")   return juce::String (v, 2) + "x";
     if (u == "bit") return juce::String (v, 1) + " bit";
-    if (u == "ms")  return juce::String (juce::roundToInt (v)) + " ms";
+    if (u == "ms")  return (v < 10.0 ? juce::String (v, 1) : juce::String (juce::roundToInt (v))) + " ms";
+    if (u == ":1")  return juce::String (v, 1) + ":1";
     if (u == "s")   return juce::String (v, 2) + " s";
     if (u == "dB")  return (v > 0 ? "+" : "") + juce::String (v, 1) + " dB";
     if (u == "%")   return juce::String (juce::roundToInt (v * 100.0)) + " %";
@@ -1005,9 +1006,9 @@ void LfoView::paint (juce::Graphics& g)
 
 FxPage::FxPage (X4Processor& p) : proc (p)
 {
-    for (int b = 0; b < kBuses; ++b)
+    for (int b = 0; b <= kBuses; ++b)
     {
-        busBtn[b].setButtonText ("BUS " + busName (b));
+        busBtn[b].setButtonText (b == kBuses ? juce::String ("MASTER") : "BUS " + busName (b));
         busBtn[b].setClickingTogglesState (false);
         busBtn[b].onClick = [this, b] { bus = b; };
         addAndMakeVisible (busBtn[b]);
@@ -1053,7 +1054,155 @@ FxPage::FxPage (X4Processor& p) : proc (p)
             addChildComponent (u.sel[k]);
         }
     }
+    // ---- master section ----
+    static const char* titles[3] = { "MASTER EQ", "MASTER COMPRESSOR", "MASTER LIMITER" };
+    for (int i = 0; i < 3; ++i)
+    {
+        mTitle[i].setText (titles[i], juce::dontSendNotification);
+        mTitle[i].setFont (juce::FontOptions (15.0f, juce::Font::bold));
+        addChildComponent (mTitle[i]);
+    }
+    for (int k = 0; k < fx::kMasterParams; ++k)
+    {
+        const auto& d = fx::masterDefs()[k];
+        if (d.opts != nullptr)
+        {
+            const auto opts = juce::StringArray::fromTokens (d.opts, "|", "");
+            for (int i = 0; i < opts.size(); ++i)
+                msel[k].addItem (opts[i], i + 1);
+            msel[k].onChange = [this, k] { proc.mst[k] = (float) juce::jmax (0, msel[k].getSelectedId() - 1); };
+            addChildComponent (msel[k]);
+        }
+        else
+        {
+            setupKnob (mk[k], d.label, d.lo, d.hi, [this, k] (float v) { proc.mst[k] = v; });
+            auto& sd = mk[k].s;
+            if (d.log)
+                sd.setSkewFactorFromMidPoint (std::sqrt ((double) d.lo * (double) d.hi));
+            const fx::ParamDef dc = d;
+            sd.textFromValueFunction = [dc] (double v) { return fmtFx (dc, v); };
+            sd.setTextBoxIsEditable (false);
+            sd.setDoubleClickReturnValue (true, d.def);
+            sd.updateText();
+            mk[k].l.setVisible (false);
+            sd.setVisible (false);
+        }
+    }
+    addChildComponent (grComp);
+    addChildComponent (grLim);
     resized();
+}
+
+void FxPage::setMasterVisible (bool on)
+{
+    for (int k = 0; k < fx::kMasterParams; ++k)
+    {
+        const bool combo = fx::masterDefs()[k].opts != nullptr;
+        msel[k].setVisible (on && combo);
+        mk[k].l.setVisible (on && ! combo);
+        mk[k].s.setVisible (on && ! combo);
+    }
+    for (auto& t : mTitle)
+        t.setVisible (on);
+    grComp.setVisible (on);
+    grLim.setVisible (on);
+    for (int s = 0; s < 2; ++s)
+    {
+        auto& u = ui[s];
+        for (auto* w : std::initializer_list<juce::Component*> { &u.title, &u.type, &u.mode, &u.mix.l, &u.mix.s })
+            w->setVisible (! on);
+        for (int k = 0; k < fx::kMaxParams; ++k)
+        {
+            u.par[k].l.setVisible (false);
+            u.par[k].s.setVisible (false);
+            u.sel[k].setVisible (false);
+        }
+        if (! on)
+            u.shownType = -1;               // forces rebuild() to restore the effect widgets
+    }
+    ret.l.setVisible (! on); ret.s.setVisible (! on);
+    lim.l.setVisible (! on); lim.s.setVisible (! on);
+}
+
+void FxPage::layoutMaster (juce::Rectangle<int> r)
+{
+    const int hdr = 38, rowH = 40;
+    const int eqH = hdr + 5 * rowH + 14;
+    masterArea[0] = r.removeFromTop (eqH);
+    r.removeFromTop (8);
+    const int compH = hdr + 3 * rowH + 14;
+    masterArea[1] = r.removeFromTop (compH);
+    r.removeFromTop (8);
+    masterArea[2] = r.removeFromTop (hdr + rowH + 14);
+
+    auto place = [&] (int k, juce::Rectangle<int> cell)
+    {
+        cell = cell.reduced (6, 2);
+        if (fx::masterDefs()[k].opts != nullptr)
+            msel[k].setBounds (cell.withWidth (juce::jmin (cell.getWidth(), 150)).reduced (0, 3));
+        else
+        {
+            mk[k].l.setBounds (cell.removeFromLeft (118));
+            mk[k].s.setBounds (cell);
+        }
+    };
+    auto header = [&] (int i, int onIdx, juce::Rectangle<int> a, ReductionMeter* m)
+    {
+        auto h = a.reduced (10, 6).removeFromTop (30);
+        mTitle[i].setBounds (h.removeFromLeft (210));
+        msel[onIdx].setBounds (h.removeFromLeft (100).reduced (0, 2));
+        h.removeFromLeft (16);
+        if (m != nullptr)
+            m->setBounds (h.removeFromLeft (200).reduced (0, 3));
+    };
+    // EQ: three columns
+    {
+        header (0, fx::mEqOn, masterArea[0], nullptr);
+        auto g = masterArea[0].reduced (10, 6);
+        g.removeFromTop (hdr - 4);
+        const int cw = g.getWidth() / 3;
+        const int cols[3][5] = { { fx::mHpf, fx::mLsF, fx::mLsG, fx::mHsF, fx::mHsG }, { fx::mB1F, fx::mB1G, fx::mB1Q, -1, -1 }, { fx::mB2F, fx::mB2G, fx::mB2Q, -1, -1 } };
+        for (int c = 0; c < 3; ++c)
+            for (int rr = 0; rr < 5; ++rr)
+                if (cols[c][rr] >= 0)
+                    place (cols[c][rr], { g.getX() + c * cw, g.getY() + rr * rowH, cw, rowH });
+    }
+    // compressor: three columns
+    {
+        header (1, fx::mCOn, masterArea[1], &grComp);
+        auto g = masterArea[1].reduced (10, 6);
+        g.removeFromTop (hdr - 4);
+        const int cw = g.getWidth() / 3;
+        const int cols[3][3] = { { fx::mCThr, fx::mCRatio, fx::mCKnee }, { fx::mCAtk, fx::mCRel, fx::mCScHp }, { fx::mCMakeup, fx::mCMix, -1 } };
+        for (int c = 0; c < 3; ++c)
+            for (int rr = 0; rr < 3; ++rr)
+                if (cols[c][rr] >= 0)
+                    place (cols[c][rr], { g.getX() + c * cw, g.getY() + rr * rowH, cw, rowH });
+    }
+    // limiter: one column
+    {
+        header (2, fx::mLOn, masterArea[2], &grLim);
+        auto g = masterArea[2].reduced (10, 6);
+        g.removeFromTop (hdr - 4);
+        const int cols[3] = { fx::mLGain, fx::mLCeil, fx::mLRel };
+        const int cw = g.getWidth() / 3;
+        for (int c = 0; c < 3; ++c)
+            place (cols[c], { g.getX() + c * cw, g.getY(), cw, rowH });
+    }
+}
+
+void FxPage::refreshMaster()
+{
+    for (int k = 0; k < fx::kMasterParams; ++k)
+    {
+        const float v = proc.mst[k].load();
+        if (fx::masterDefs()[k].opts != nullptr)
+            comboSync.set (msel[k], juce::roundToInt (v) + 1);
+        else if (! mk[k].s.isMouseButtonDown() && std::abs ((float) mk[k].s.getValue() - v) > 1.0e-4f)
+            mk[k].s.setValue (v, juce::dontSendNotification);
+    }
+    grComp.set (std::pow (10.0f, proc.mstGrComp.load() / 20.0f));
+    grLim.set (std::pow (10.0f, proc.mstGrLim.load() / 20.0f));
 }
 
 void FxPage::setupKnob (Knob& k, const juce::String& name, double lo, double hi, std::function<void (float)> onChange)
@@ -1126,11 +1275,13 @@ void FxPage::paint (juce::Graphics& g)
 {
     g.setColour (X4LookAndFeel::card);
     g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 8.0f);
-    for (int s = 0; s < 2; ++s)
-    {
-        g.setColour (juce::Colour (0xff262b32));
-        g.fillRoundedRectangle (slotArea[s].toFloat(), 6.0f);
-    }
+    g.setColour (juce::Colour (0xff262b32));
+    if (bus == kBuses)
+        for (int i = 0; i < 3; ++i)
+            g.fillRoundedRectangle (masterArea[i].toFloat(), 6.0f);
+    else
+        for (int s = 0; s < 2; ++s)
+            g.fillRoundedRectangle (slotArea[s].toFloat(), 6.0f);
 }
 
 void FxPage::layoutSlot (int s, juce::Rectangle<int> area)
@@ -1167,8 +1318,8 @@ void FxPage::resized()
 {
     auto r = getLocalBounds().reduced (10, 8);
     auto top = r.removeFromTop (36);
-    for (int b = 0; b < kBuses; ++b)
-        busBtn[b].setBounds (top.removeFromLeft (84).reduced (2, 1));
+    for (int b = 0; b <= kBuses; ++b)
+        busBtn[b].setBounds (top.removeFromLeft (b == kBuses ? 100 : 84).reduced (2, 1));
     top.removeFromLeft (24);
     ret.l.setBounds (top.removeFromLeft (60));
     ret.s.setBounds (top.removeFromLeft (230));
@@ -1176,6 +1327,11 @@ void FxPage::resized()
     lim.l.setBounds (top.removeFromLeft (60));
     lim.s.setBounds (top.removeFromLeft (230));
     r.removeFromTop (6);
+    if (bus == kBuses)
+    {
+        layoutMaster (r);
+        return;
+    }
     const int h = (r.getHeight() - 8) / 2;
     slotArea[0] = r.removeFromTop (h);
     r.removeFromTop (8);
@@ -1186,8 +1342,21 @@ void FxPage::resized()
 
 void FxPage::refresh()
 {
-    for (int b = 0; b < kBuses; ++b)
+    for (int b = 0; b <= kBuses; ++b)
         busBtn[b].setToggleState (b == bus, juce::dontSendNotification);
+    const bool master = bus == kBuses;
+    if (master != masterShown)
+    {
+        masterShown = master;
+        setMasterVisible (master);
+        resized();
+        repaint();
+    }
+    if (master)
+    {
+        refreshMaster();
+        return;
+    }
     auto setF = [] (Knob& kn, float v)
     {
         if (! kn.s.isMouseButtonDown() && std::abs ((float) kn.s.getValue() - v) > 1.0e-4f)

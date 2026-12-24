@@ -205,6 +205,9 @@ public:
 
     Track tracks[kTracks];
     FxBus buses[kBuses];
+    // master section (stage 4d): EQ, compressor, limiter; values in real units, defaults from fx::masterDefs()
+    std::atomic<float> mst[fx::kMasterParams];
+    std::atomic<float> mstGrComp { 0.0f }, mstGrLim { 0.0f };       // gain reduction in dB (<= 0) for the UI
     void setFxType (int bus, int slot, int type);     // resets that slot to the effect's defaults
     juce::AudioProcessorValueTreeState apvts;
 
@@ -323,6 +326,8 @@ private:
     BusState busState[kBuses];
     void renderBuses (float* L, float* R, int n, const float* keyPk);
     juce::SmoothedValue<float> masterGain;
+    fx::MasterChain masterChain;
+    std::vector<float> masterTmp;
 
     double hostRate = 44100.0;
     double clockPos = 0.0, fxFreeBeat = 0.0;

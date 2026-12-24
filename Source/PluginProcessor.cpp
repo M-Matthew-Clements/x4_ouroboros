@@ -51,6 +51,8 @@ X4Processor::X4Processor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "STATE", createLayout())
 {
+    for (int k = 0; k < fx::kMasterParams; ++k)
+        mst[k] = fx::masterDefs()[k].def;
     juce::SystemStats::setApplicationCrashHandler ([] (void*)
     {
         x4Log ("CRASH. Backtrace:\n" + juce::SystemStats::getStackBacktrace());
@@ -121,6 +123,9 @@ void X4Processor::prepareToPlay (double sampleRate, int)
     }
     midiCollector.reset (sampleRate);
     devMidi.ensureSize (4096);
+    masterChain.prepare (sampleRate);
+    masterTmp.assign (8192, 0.0f);
+    setLatencySamples (masterChain.latency());
     masterGain.reset (sampleRate, 0.02);
     masterGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (masterParam->load()));
 
@@ -472,9 +477,32 @@ void X4Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
     for (int i = 0; i < total; ++i)
     {
         const float g = masterGain.getNextValue();
-        L[i] = juce::jlimit (-1.0f, 1.0f, L[i] * g);
+        L[i] *= g;
         if (R != L)
-            R[i] = juce::jlimit (-1.0f, 1.0f, R[i] * g);
+            R[i] *= g;
+    }
+    {
+        float pv[fx::kMasterParams];
+        for (int k = 0; k < fx::kMasterParams; ++k)
+            pv[k] = mst[k].load();
+        if ((int) masterTmp.size() < total)
+            masterTmp.assign ((size_t) total, 0.0f);
+        float* R2 = R;
+        if (R == L)
+        {
+            std::copy (L, L + total, masterTmp.begin());
+            R2 = masterTmp.data();
+        }
+        float gc = 0.0f, gl = 0.0f;
+        masterChain.process (L, R2, total, pv, gc, gl);
+        mstGrComp = mstGrComp.load() * 0.8f + gc * 0.2f;
+        mstGrLim = mstGrLim.load() * 0.8f + gl * 0.2f;
+    }
+    for (int i = 0; i < total; ++i)
+    {
+        L[i] = juce::jlimit (-1.0f, 1.0f, L[i]);
+        if (R != L)
+            R[i] = juce::jlimit (-1.0f, 1.0f, R[i]);
     }
 
     const double used = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
@@ -1845,6 +1873,11 @@ void X4Processor::getStateInformation (juce::MemoryBlock& destData)
             se->setAttribute ("schd", (double) sc.scHd.load());
         }
     }
+    {
+        auto* me = xml.createNewChildElement ("Master");
+        for (int k = 0; k < fx::kMasterParams; ++k)
+            me->setAttribute (fx::masterDefs()[k].key, (double) mst[k].load());
+    }
     auto* be = xml.createNewChildElement ("Buses");
     for (int b = 0; b < kBuses; ++b)
     {
@@ -1894,6 +1927,13 @@ void X4Processor::setStateInformation (const void* data, int sizeInBytes)
 
     if (auto* a = xml->getChildByName (apvts.state.getType().toString()))
         apvts.replaceState (juce::ValueTree::fromXml (*a));
+
+    if (auto* me = xml->getChildByName ("Master"))
+        for (int k = 0; k < fx::kMasterParams; ++k)
+        {
+            const auto& d = fx::masterDefs()[k];
+            mst[k] = juce::jlimit (d.lo, d.hi, (float) me->getDoubleAttribute (d.key, d.def));
+        }
 
     if (auto* be = xml->getChildByName ("Buses"))
         for (auto* e : be->getChildWithTagNameIterator ("Bus"))

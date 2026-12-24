@@ -1824,6 +1824,227 @@ private:
     Rng rng;
 };
 
+// ---------------------------------------------------------------- master section: EQ, compressor, limiter
+
+constexpr int kMasterParams = 25;
+
+enum MasterIdx
+{
+    mEqOn = 0, mHpf, mLsF, mLsG, mB1F, mB1G, mB1Q, mB2F, mB2G, mB2Q, mHsF, mHsG,
+    mCOn, mCThr, mCRatio, mCAtk, mCRel, mCKnee, mCMakeup, mCMix, mCScHp,
+    mLOn, mLCeil, mLRel, mLGain
+};
+
+inline const ParamDef* masterDefs()
+{
+    static const ParamDef d[kMasterParams] = {
+        { "eqon",  "EQ",              0.0f,   1.0f,   1.0f,   false, "",   "Off|On" },
+        { "hpf",   "Low cut",         20.0f,  400.0f, 20.0f,  true,  "Hz", nullptr },
+        { "lsf",   "Low shelf freq",  40.0f,  400.0f, 100.0f, true,  "Hz", nullptr },
+        { "lsg",   "Low shelf gain", -12.0f,  12.0f,  0.0f,   false, "dB", nullptr },
+        { "b1f",   "Bell 1 freq",     100.0f, 2000.0f, 400.0f, true, "Hz", nullptr },
+        { "b1g",   "Bell 1 gain",    -12.0f,  12.0f,  0.0f,   false, "dB", nullptr },
+        { "b1q",   "Bell 1 width (Q)", 0.3f,  4.0f,   1.0f,   true,  "",   nullptr },
+        { "b2f",   "Bell 2 freq",     500.0f, 8000.0f, 2500.0f, true, "Hz", nullptr },
+        { "b2g",   "Bell 2 gain",    -12.0f,  12.0f,  0.0f,   false, "dB", nullptr },
+        { "b2q",   "Bell 2 width (Q)", 0.3f,  4.0f,   1.0f,   true,  "",   nullptr },
+        { "hsf",   "High shelf freq", 2000.0f, 16000.0f, 8000.0f, true, "Hz", nullptr },
+        { "hsg",   "High shelf gain", -12.0f, 12.0f,  0.0f,   false, "dB", nullptr },
+
+        { "con",   "Compressor",      0.0f,   1.0f,   0.0f,   false, "",   "Off|On" },
+        { "cthr",  "Threshold",      -40.0f,  0.0f,   -14.0f, false, "dB", nullptr },
+        { "crat",  "Ratio",           1.0f,   20.0f,  3.0f,   true,  ":1", nullptr },
+        { "catk",  "Attack",          0.1f,   100.0f, 10.0f,  true,  "ms", nullptr },
+        { "crel",  "Release",         20.0f,  1000.0f, 150.0f, true, "ms", nullptr },
+        { "cknee", "Knee",            0.0f,   12.0f,  6.0f,   false, "dB", nullptr },
+        { "cmkp",  "Make-up",        -6.0f,   24.0f,  0.0f,   false, "dB", nullptr },
+        { "cmix",  "Dry / wet",       0.0f,   1.0f,   1.0f,   false, "%",  nullptr },
+        { "cschp", "Sidechain low cut", 20.0f, 500.0f, 90.0f, true,  "Hz", nullptr },
+
+        { "lon",   "Limiter",         0.0f,   1.0f,   1.0f,   false, "",   "Off|On" },
+        { "lceil", "Ceiling",        -12.0f,  0.0f,   -0.3f,  false, "dB", nullptr },
+        { "lrel",  "Release",         10.0f,  500.0f, 80.0f,  true,  "ms", nullptr },
+        { "lgain", "Input gain",      0.0f,   12.0f,  0.0f,   false, "dB", nullptr }
+    };
+    return d;
+}
+
+struct Biquad
+{
+    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1[2] {}, z2[2] {};
+    void reset() { z1[0] = z1[1] = z2[0] = z2[1] = 0.0f; }
+    void set (double nb0, double nb1, double nb2, double na0, double na1, double na2)
+    {
+        b0 = (float) (nb0 / na0); b1 = (float) (nb1 / na0); b2 = (float) (nb2 / na0);
+        a1 = (float) (na1 / na0); a2 = (float) (na2 / na0);
+    }
+    void peak (double f, double gDb, double q, double sr)
+    {
+        const double A = std::pow (10.0, gDb / 40.0), w = 2.0 * 3.14159265358979 * f / sr, al = std::sin (w) / (2.0 * q), c = std::cos (w);
+        set (1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
+    }
+    void lowShelf (double f, double gDb, double sr)
+    {
+        const double A = std::pow (10.0, gDb / 40.0), w = 2.0 * 3.14159265358979 * f / sr, c = std::cos (w), s = std::sin (w);
+        const double al = s / 2.0 * std::sqrt (2.0), sq = 2.0 * std::sqrt (A) * al;
+        set (A * ((A + 1) - (A - 1) * c + sq), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sq),
+             (A + 1) + (A - 1) * c + sq, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sq);
+    }
+    void highShelf (double f, double gDb, double sr)
+    {
+        const double A = std::pow (10.0, gDb / 40.0), w = 2.0 * 3.14159265358979 * f / sr, c = std::cos (w), s = std::sin (w);
+        const double al = s / 2.0 * std::sqrt (2.0), sq = 2.0 * std::sqrt (A) * al;
+        set (A * ((A + 1) + (A - 1) * c + sq), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - sq),
+             (A + 1) - (A - 1) * c + sq, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - sq);
+    }
+    void highPass (double f, double sr)
+    {
+        const double w = 2.0 * 3.14159265358979 * f / sr, c = std::cos (w), al = std::sin (w) / (2.0 * 0.70710678);
+        set ((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al);
+    }
+    inline float run (int ch, float x)
+    {
+        const float y = b0 * x + z1[ch];
+        z1[ch] = b1 * x - a1 * y + z2[ch];
+        z2[ch] = b2 * x - a2 * y;
+        return y;
+    }
+};
+
+class MasterChain
+{
+public:
+    static constexpr int kLook = 288;          // limiter look-ahead (6 ms at 48 kHz); also the reported latency
+
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate;
+        look = std::max (16, std::min (kLook, (int) std::lround (0.006 * sr)));
+        reset();
+    }
+    int latency() const { return look; }
+    void reset()
+    {
+        for (auto& b : eq) b.reset();
+        scHp[0].reset(); scHp[1].reset();
+        for (int c = 0; c < 2; ++c) std::fill (std::begin (dl[c]), std::end (dl[c]), 0.0f);
+        std::fill (std::begin (req), std::end (req), 1.0f);
+        std::fill (std::begin (mn), std::end (mn), 1.0f);
+        std::fill (std::begin (rel), std::end (rel), 1.0f);
+        wp = 0; dqHead = dqTail = 0; tNow = 0; relG = 1.0f; boxSum = (double) look; grS = 0.0f; haveCoef = false;
+        for (auto& q : last) q = -1.0e9f;
+    }
+
+    // p = kMasterParams values in real units. grComp / grLim return the largest gain reduction in the block (dB, <= 0).
+    void process (float* L, float* R, int n, const float* p, float& grComp, float& grLim)
+    {
+        float* ch[2] = { L, R };
+        bool changed = ! haveCoef;
+        for (int k = 0; k < kMasterParams; ++k)
+            if (p[k] != last[k]) { changed = true; last[k] = p[k]; }
+        if (changed)
+        {
+            haveCoef = true;
+            eq[0].highPass (std::min ((double) p[mHpf], 0.45 * sr), sr);
+            eq[1].lowShelf (p[mLsF], p[mLsG], sr);
+            eq[2].peak (std::min ((double) p[mB1F], 0.45 * sr), p[mB1G], p[mB1Q], sr);
+            eq[3].peak (std::min ((double) p[mB2F], 0.45 * sr), p[mB2G], p[mB2Q], sr);
+            eq[4].highShelf (std::min ((double) p[mHsF], 0.45 * sr), p[mHsG], sr);
+            scHp[0].highPass (std::min ((double) p[mCScHp], 0.45 * sr), sr);
+            scHp[1] = scHp[0];
+        }
+        const bool eqOn = p[mEqOn] > 0.5f, cOn = p[mCOn] > 0.5f, lOn = p[mLOn] > 0.5f;
+        const bool hpfOn = p[mHpf] > 20.5f;
+        const float thr = p[mCThr], ratio = p[mCRatio], knee = std::max (0.01f, p[mCKnee]);
+        const float aC = std::exp (-1.0f / (float) (std::max (0.1f, p[mCAtk]) * 0.001 * sr));
+        const float rC = std::exp (-1.0f / (float) (std::max (5.0f, p[mCRel]) * 0.001 * sr));
+        const float mk = std::pow (10.0f, p[mCMakeup] / 20.0f), mix = p[mCMix];
+        const float ceil = std::pow (10.0f, p[mLCeil] / 20.0f);
+        const float inG = std::pow (10.0f, p[mLGain] / 20.0f);
+        const float relC = 1.0f - std::exp (-1.0f / (float) (std::max (5.0f, p[mLRel]) * 0.001 * sr));
+        float minC = 0.0f, minL = 1.0f;
+
+        for (int i = 0; i < n; ++i)
+        {
+            float x[2] = { L[i], R[i] };
+            if (eqOn)
+                for (int c = 0; c < 2; ++c)
+                {
+                    float v = x[c];
+                    if (hpfOn) v = eq[0].run (c, v);
+                    v = eq[1].run (c, v);
+                    v = eq[2].run (c, v);
+                    v = eq[3].run (c, v);
+                    v = eq[4].run (c, v);
+                    x[c] = v;
+                }
+            if (cOn)
+            {
+                const float s0 = scHp[0].run (0, x[0]), s1 = scHp[1].run (1, x[1]);
+                const float lvl = 20.0f * std::log10 (std::max (1.0e-6f, std::max (std::fabs (s0), std::fabs (s1))));
+                const float over = lvl - thr;
+                float gr;
+                if (2.0f * over < -knee)      gr = 0.0f;
+                else if (2.0f * std::fabs (over) <= knee)
+                {
+                    const float t = over + knee * 0.5f;
+                    gr = (1.0f / ratio - 1.0f) * t * t / (2.0f * knee);
+                }
+                else                          gr = (1.0f / ratio - 1.0f) * over;
+                grS = gr < grS ? aC * grS + (1.0f - aC) * gr : rC * grS + (1.0f - rC) * gr;
+                minC = std::min (minC, grS);
+                const float g = std::pow (10.0f, grS / 20.0f) * mk;
+                for (int c = 0; c < 2; ++c)
+                    x[c] = x[c] * (1.0f - mix) + x[c] * g * mix;
+            }
+            else
+                grS = 0.0f;
+            // limiter: audio is always delayed by `look` so the latency never changes
+            const float pk = std::max (std::fabs (x[0]), std::fabs (x[1])) * (lOn ? inG : 1.0f);
+            const float need = lOn && pk > ceil ? ceil / pk : 1.0f;
+            req[wp] = need;
+            // sliding minimum over the look-ahead window (monotonic wedge)
+            while (dqHead != dqTail && req[dq[(dqTail - 1) & (kBuf - 1)] & (kBuf - 1)] >= need)
+                --dqTail;
+            dq[dqTail & (kBuf - 1)] = tNow;
+            ++dqTail;
+            while (dq[dqHead & (kBuf - 1)] < tNow - look)
+                ++dqHead;
+            const float m = req[dq[dqHead & (kBuf - 1)] & (kBuf - 1)];
+            ++tNow;
+            relG = std::min (m, relG + (1.0f - relG) * relC);
+            const float old = rel[(wp - look + kBuf) & (kBuf - 1)];
+            rel[wp] = relG;
+            boxSum += (double) relG - (double) old;
+            const float gLim = (float) (boxSum / (double) look);
+            for (int c = 0; c < 2; ++c)
+            {
+                dl[c][wp] = x[c] * (lOn ? inG : 1.0f);
+                const float d = dl[c][(wp - look + kBuf) & (kBuf - 1)];
+                float y = d * (lOn ? gLim : 1.0f);
+                if (lOn)
+                    y = std::max (-ceil, std::min (ceil, y));
+                ch[c][i] = y;
+            }
+            minL = std::min (minL, gLim);
+            wp = (wp + 1) & (kBuf - 1);
+        }
+        grComp = minC;
+        grLim = lOn ? 20.0f * std::log10 (std::max (1.0e-4f, minL)) : 0.0f;
+    }
+
+private:
+    static constexpr int kBuf = 512;
+    double sr = 48000.0, boxSum = 0.0;
+    int look = kLook, wp = 0;
+    bool haveCoef = false;
+    Biquad eq[5], scHp[2];
+    float dl[2][kBuf] {}, req[kBuf] {}, mn[kBuf] {}, rel[kBuf] {};
+    float relG = 1.0f, grS = 0.0f;
+    int dq[kBuf] {}, dqHead = 0, dqTail = 0, tNow = 0;
+    float last[kMasterParams] {};
+};
+
 struct Instance
 {
     DelayFx delay;

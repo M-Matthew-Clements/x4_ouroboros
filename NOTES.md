@@ -37,7 +37,7 @@ Push to GitHub -> Actions builds on Windows -> download artifact
       Dattorro-style reverb (room, hall, plate, bloom), FX page + bus-targeted sidechain page
 - [x] Stage 4b: chorus/flanger/ensemble/vibrato, oversampled distortion, lo-fi (digital/tape/radio/vinyl)
 - [x] Stage 4c: per-scene LFO (LFO tab on the track editor), tremolo / auto-pan / harmonic tremolo, slicer (gate/stutter/reverse), granular (cloud/scan/reverse)
-- [ ] Stage 4d: master EQ, compressor, limiter. Controls live on the FX BUSES page (a "MASTER" section), NOT on the tracks page.
+- [x] Stage 4d: master EQ, compressor, limiter. Controls live on the FX BUSES page (a "MASTER" section), NOT on the tracks page.
 - [ ] Stage 5: resample/record + export, CPU polish, VST3 tempo sync / automation
 - [ ] Stage 4: FX, simplest first (filter, EQ, drive, tremolo), then delay,
       chorus, reverb, lo-fi, granular
@@ -140,7 +140,7 @@ Push to GitHub -> Actions builds on Windows -> download artifact
   bar clock (free-run when stopped): `fxFreeBeat` in the processor.
 - Slicer Reverse plays the previous step backwards, so it is one step late by design.
 - Standalone tests: /home/claude/fxtest3.cpp (4b), fxtest4.cpp (4c). Headless editor/engine test: /home/claude/test (rebuild if the workspace resets).
-- Next: 4d master section (EQ, compressor, limiter) on the FX BUSES page.
+- Next: stage 5.
 
 ## Stage 4c revision (LFO feedback, granular rebuild)
 - LFO: the rate-range and depth-range selectors are gone (fields remain in saved state but are ignored). Rate 0.05-50 Hz, depth 0-1 with
@@ -153,3 +153,15 @@ Push to GitHub -> Actions builds on Windows -> download artifact
   - Looper: Microcosm-style micro-loop. The last step-length slice is captured and looped; density sets how often it is refreshed (every 8 steps .. every step),
     spray shortens loops to 1/2 or 1/4, hold keeps the loop.
   - Space adds a built-in hall reverb, Tone filters the output.
+
+## Stage 4d (master section)
+- FX BUSES page has a 5th tab, MASTER, with three panels: EQ, COMPRESSOR, LIMITER (nothing added to the tracks page). Signal order after the master gain:
+  EQ -> compressor -> limiter -> final hard clip at +/-1.
+- EQ (on by default, flat): low cut 20-400 Hz, low shelf, two bells (freq / gain / Q), high shelf. Flat settings are bit-transparent.
+- Compressor (off by default): stereo-linked, soft knee, threshold, ratio, attack, release, knee, make-up, dry/wet (parallel), sidechain low cut. GR meter in the header.
+- Limiter (on by default): lookahead brick-wall, input gain 0-12 dB, ceiling (default -0.3 dB), release. GR meter in the header.
+  Lookahead is a constant 6 ms (~288 samples at 48k), reported to the host through setLatencySamples. The per-bus limiters are separate.
+- Master params saved in the <Master> state element (key = masterDefs()[k].key). Fields: proc.mst[], proc.mstGrComp/mstGrLim for the meters.
+- Tests: /home/claude/fxtest5.cpp (master DSP), headless harness checks master page clicks, limiter ceiling and state.
+- Known minor: limiter sample counter is an int (wraps after ~12 h at 48k; harmless in practice but should be made 64-bit in stage 5).
+- Next: stage 5 (resample/record + export, CPU polish, VST3 tempo sync).
