@@ -171,6 +171,15 @@ public:
     void pasteScene (int t, int k);
     bool clipboardFilled() const { return clipValid; }
 
+    // ---- resample (stage 5a): records the final output for N bars, from the next bar line ----
+    // destT < 0 saves a WAV only; otherwise the take is also loaded into that track/scene. Always saved to Documents/x4_ouroboros.
+    bool startResample (int bars, int destT, int destK);
+    void cancelResample();
+    void pollResample();                       // message thread: finishes a completed take
+    int  resampleState() const { return recState.load(); }       // 0 idle, 1 waiting for the bar, 2 recording, 3 finishing
+    float resampleProgress() const { return recTarget > 0 ? (float) recLen.load() / (float) recTarget : 0.0f; }
+    int  resampleBars() const { return recBarsReq; }
+
     // ---- MIDI mapping (Starry Pad) ----
     struct PadMap { std::atomic<int> n { -1 }, sc { 1 }, row { 4 }; };
     struct MidiMap
@@ -328,6 +337,12 @@ private:
     juce::SmoothedValue<float> masterGain;
     fx::MasterChain masterChain;
     std::vector<float> masterTmp;
+
+    // resample recorder (stage 5a). Buffers are swapped in under dataLock while idle; the audio thread only writes in state 2.
+    std::atomic<int> recState { 0 }, recLen { 0 };
+    std::vector<float> recBuf[2];
+    int recTarget = 0, recSkip = 0, recBarsReq = 0, recDestT = -1, recDestK = -1;
+    int barStarts[16] = {}, nBarStarts = 0;
 
     double hostRate = 44100.0;
     double clockPos = 0.0, fxFreeBeat = 0.0;

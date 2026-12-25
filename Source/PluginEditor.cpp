@@ -1553,6 +1553,24 @@ X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiP
 {
     setLookAndFeel (&laf);
 
+    addAndMakeVisible (recBtn);
+    addAndMakeVisible (recBars);
+    addAndMakeVisible (recDest);
+    addAndMakeVisible (recLabel);
+    addAndMakeVisible (recInfo);
+    recLabel.setText ("RESAMPLE", juce::dontSendNotification);
+    recLabel.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+    recInfo.setColour (juce::Label::textColourId, juce::Colour (0xffaab0b8));
+    for (int b : { 1, 2, 4, 8, 16 })
+        recBars.addItem (juce::String (b) + (b == 1 ? " bar" : " bars"), b);
+    recBars.setSelectedId (4, juce::dontSendNotification);
+    recDest.addItem ("WAV file only", 1);
+    for (int t = 0; t < kTracks; ++t)
+        for (int k = 0; k < kScenes; ++k)
+            recDest.addItem ("-> Track " + juce::String (t + 1) + ", scene " + juce::String (k + 1), 2 + t * kScenes + k);
+    recDest.setSelectedId (1, juce::dontSendNotification);   // safe default: never overwrites a scene unless chosen
+    recBtn.onClick = [this] { recClicked(); };
+
     addAndMakeVisible (transportBtn);
     addAndMakeVisible (bpm);
     addAndMakeVisible (master);
@@ -1683,6 +1701,17 @@ void X4Editor::resized()
     midiBtn.setBounds (second.removeFromRight (90).reduced (0, 1));
     statusLabel.setBounds (second.reduced (10, 0));
 
+    auto third = r.removeFromTop (30);
+    third.removeFromLeft (6);
+    recLabel.setBounds (third.removeFromLeft (84));
+    recBtn.setBounds (third.removeFromLeft (90).reduced (0, 1));
+    third.removeFromLeft (8);
+    recBars.setBounds (third.removeFromLeft (100).reduced (0, 2));
+    third.removeFromLeft (8);
+    recDest.setBounds (third.removeFromLeft (190).reduced (0, 2));
+    third.removeFromLeft (12);
+    recInfo.setBounds (third);
+
     r.removeFromTop (4);
     midiPanel.setBounds (r);
     fxPage.setBounds (r);
@@ -1692,9 +1721,36 @@ void X4Editor::resized()
         strips[i]->setBounds (r.removeFromTop (h));
 }
 
+void X4Editor::recClicked()
+{
+    if (proc.resampleState() != 0)
+    {
+        proc.cancelResample();
+        return;
+    }
+    const int d = recDest.getSelectedId();
+    const int destT = d <= 1 ? -1 : (d - 2) / kScenes, destK = d <= 1 ? -1 : (d - 2) % kScenes;
+    proc.startResample (juce::jmax (1, recBars.getSelectedId()), destT, destK);
+}
+
 void X4Editor::timerCallback()
 {
     proc.pollLearn();
+    proc.pollResample();
+    {
+        const int st = proc.resampleState();
+        recBtn.setButtonText (st == 0 ? "REC" : "CANCEL");
+        recBtn.setToggleState (st != 0, juce::dontSendNotification);
+        recBars.setEnabled (st == 0);
+        recDest.setEnabled (st == 0);
+        juce::String info;
+        if (st == 1)      info = "waiting for the next bar line...";
+        else if (st == 2) info = "recording  " + juce::String (juce::jmin (100, (int) (proc.resampleProgress() * 100.0f))) + " %";
+        else if (st == 3) info = "saving...";
+        else              info = "records the final output (after master FX), starting on a bar line";
+        if (recInfo.getText() != info)
+            recInfo.setText (info, juce::dontSendNotification);
+    }
     if (midiPanel.isVisible())
         midiPanel.refresh();
 

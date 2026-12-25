@@ -330,6 +330,139 @@ void X4Processor::applyLoaded (int t, int k, std::shared_ptr<SampleData> sd, con
     // oldData is released here, on the message thread
 }
 
+bool X4Processor::startResample (int bars, int destT, int destK)
+{
+    if (recState.load() != 0)
+    {
+        statusMessage = "Resample already in progress";
+        return false;
+    }
+    if (! running.load())
+    {
+        statusMessage = "Press PLAY first: resampling starts on the next bar line";
+        return false;
+    }
+    bars = juce::jlimit (1, 16, bars);
+    const double barLen = 240.0 / (double) bpmParam->load() * hostRate;
+    const int target = (int) std::llround (barLen * bars);
+    const juce::int64 bytes = (juce::int64) target * 2 * (juce::int64) sizeof (float);
+    if (destT >= 0)
+    {
+        const juce::int64 cap = tracks[destT].longTrack.load() ? longSlotCap : normalSlotCap;
+        if (bytes > cap)
+        {
+            statusMessage = "Take is too big for that track (" + juce::String (bars) + " bars). Use fewer bars or a LONG track.";
+            return false;
+        }
+        if (uniqueBytes (destT, destK) + bytes > totalBudgetBytes)
+        {
+            statusMessage = "Sample memory budget is full. Clear a scene first.";
+            return false;
+        }
+    }
+    std::vector<float> a ((size_t) target + 64, 0.0f), b ((size_t) target + 64, 0.0f);
+    {
+        const juce::ScopedLock sl (dataLock);
+        recBuf[0].swap (a);
+        recBuf[1].swap (b);
+        recTarget = target;
+        recBarsReq = bars;
+        recDestT = destT;
+        recDestK = destK;
+        recLen = 0;
+        recSkip = 0;
+        recState = 1;
+    }
+    statusMessage = "Resample armed: " + juce::String (bars) + " bars from the next bar line";
+    return true;
+}
+
+void X4Processor::cancelResample()
+{
+    if (recState.load() == 0)
+        return;
+    {
+        const juce::ScopedLock sl (dataLock);
+        recState = 0;
+        recLen = 0;
+    }
+    statusMessage = "Resample cancelled";
+}
+
+void X4Processor::pollResample()
+{
+    if (recState.load() != 3)
+        return;
+
+    auto sd = std::make_shared<SampleData>();
+    sd->buf.setSize (2, recTarget);
+    sd->rate = hostRate;
+    std::copy (recBuf[0].begin(), recBuf[0].begin() + recTarget, sd->buf.getWritePointer (0));
+    std::copy (recBuf[1].begin(), recBuf[1].begin() + recTarget, sd->buf.getWritePointer (1));
+    {
+        const int total = recTarget, bins = 1000;
+        sd->peaks.assign ((size_t) bins * 2, 0.0f);
+        const float* a = sd->buf.getReadPointer (0);
+        const float* b = sd->buf.getReadPointer (1);
+        for (int k = 0; k < bins; ++k)
+        {
+            const int s0 = (int) ((juce::int64) total * k / bins), s1 = juce::jmax (s0 + 1, (int) ((juce::int64) total * (k + 1) / bins));
+            float mn = 1.0f, mx = -1.0f;
+            for (int i = s0; i < s1 && i < total; ++i)
+            {
+                const float s = 0.5f * (a[i] + b[i]);
+                mn = juce::jmin (mn, s);
+                mx = juce::jmax (mx, s);
+            }
+            sd->peaks[(size_t) k * 2] = mn;
+            sd->peaks[(size_t) k * 2 + 1] = mx;
+        }
+    }
+
+    // always save to disk, so the scene can be reloaded with the project
+    auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("x4_ouroboros");
+    dir.createDirectory();
+    auto file = dir.getChildFile ("resample_" + juce::Time::getCurrentTime().formatted ("%Y%m%d_%H%M%S") + "_" + juce::String (recBarsReq) + "bars.wav");
+    juce::String saved;
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::FileOutputStream> os (file.createOutputStream());
+        if (os != nullptr)
+        {
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), hostRate, 2, 24, {}, 0));
+            if (w != nullptr)
+            {
+                os.release();                       // the writer owns the stream now
+                w->writeFromAudioSampleBuffer (sd->buf, 0, recTarget);
+                saved = "Saved " + file.getFileName();
+            }
+        }
+        if (saved.isEmpty())
+            saved = "Could not write the WAV file";
+    }
+
+    const int dt = recDestT, dk = recDestK, bars = recBarsReq;
+    {
+        const juce::ScopedLock sl (dataLock);
+        recState = 0;                                // buffers are free again
+        std::vector<float>().swap (recBuf[0]);
+        std::vector<float>().swap (recBuf[1]);
+    }
+    if (dt >= 0)
+    {
+        applyLoaded (dt, dk, sd, {}, file, false);
+        auto& sc = tracks[dt].scenes[dk];
+        sc.bars = bars;
+        sc.start = 0.0f;
+        sc.end = 1.0f;
+        sc.stretch = StretchOff;
+        sc.loop = true;
+        statusMessage = "Resampled " + juce::String (bars) + " bars into track " + juce::String (dt + 1) + ", scene " + juce::String (dk + 1) + ". " + saved;
+    }
+    else
+        statusMessage = "Resampled " + juce::String (bars) + " bars. " + saved + " (Documents/x4_ouroboros)";
+}
+
 void X4Processor::clearScene (int t, int k)
 {
     auto& sc = tracks[t].scenes[k];
@@ -444,6 +577,7 @@ void X4Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
     const double barLen = 240.0 / (double) bpmParam->load() * hostRate;
     masterGain.setTargetValue (juce::Decibels::decibelsToGain (masterParam->load()));
 
+    nBarStarts = 0;
     int done = 0;
     while (done < total)
     {
@@ -453,6 +587,8 @@ void X4Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
             if (needBar)
             {
                 needBar = false;
+                if (nBarStarts < 16)
+                    barStarts[nBarStarts++] = done;
                 onBar (barLen);
             }
             const int toBar = juce::jmax (1, (int) std::ceil (barLen - clockPos));
@@ -503,6 +639,33 @@ void X4Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
         L[i] = juce::jlimit (-1.0f, 1.0f, L[i]);
         if (R != L)
             R[i] = juce::jlimit (-1.0f, 1.0f, R[i]);
+    }
+
+    // resample recorder: the take starts at the first bar line, delayed by the master chain's latency so the loop is bar-aligned
+    {
+        int st = recState.load();
+        if (st == 1 && nBarStarts > 0)
+        {
+            recSkip = barStarts[0] + masterChain.latency();
+            recLen = 0;
+            st = 2;
+            recState = 2;
+        }
+        if (st == 2)
+        {
+            const int skip = juce::jmin (recSkip, total);
+            recSkip -= skip;
+            const int pos = recLen.load();
+            const int cnt = juce::jmax (0, juce::jmin (total - skip, recTarget - pos));
+            if (cnt > 0)
+            {
+                std::copy (L + skip, L + skip + cnt, recBuf[0].begin() + pos);
+                std::copy (R + skip, R + skip + cnt, recBuf[1].begin() + pos);
+            }
+            recLen = pos + cnt;
+            if (pos + cnt >= recTarget)
+                recState = 3;
+        }
     }
 
     const double used = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);

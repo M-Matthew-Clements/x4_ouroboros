@@ -2041,7 +2041,7 @@ private:
     Biquad eq[5], scHp[2];
     float dl[2][kBuf] {}, req[kBuf] {}, mn[kBuf] {}, rel[kBuf] {};
     float relG = 1.0f, grS = 0.0f;
-    int dq[kBuf] {}, dqHead = 0, dqTail = 0, tNow = 0;
+    long long dq[kBuf] {}, dqHead = 0, dqTail = 0, tNow = 0;
     float last[kMasterParams] {};
 };
 

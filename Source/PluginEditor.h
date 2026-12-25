@@ -269,6 +269,12 @@ private:
     juce::Slider bpm, master;
     juce::Label bpmLabel, masterLabel, cpuLabel, statusLabel;
     MemMeter mem;
+    // resample controls (stage 5a)
+    juce::TextButton recBtn { "REC" };
+    juce::ComboBox recBars, recDest;
+    juce::Label recLabel, recInfo;
+    ComboSync recSync;
+    void recClicked();
     MidiPanel midiPanel;
     TrackEditor trackEditor;
     std::unique_ptr<TrackStrip> strips[kTracks];

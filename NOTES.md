@@ -38,7 +38,8 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - [x] Stage 4b: chorus/flanger/ensemble/vibrato, oversampled distortion, lo-fi (digital/tape/radio/vinyl)
 - [x] Stage 4c: per-scene LFO (LFO tab on the track editor), tremolo / auto-pan / harmonic tremolo, slicer (gate/stutter/reverse), granular (cloud/scan/reverse)
 - [x] Stage 4d: master EQ, compressor, limiter. Controls live on the FX BUSES page (a "MASTER" section), NOT on the tracks page.
-- [ ] Stage 5: resample/record + export, CPU polish, VST3 tempo sync / automation
+- [x] Stage 5a: resample + WAV export
+- [ ] Stage 5b: VST3 host tempo sync / transport, CPU polish
 - [ ] Stage 4: FX, simplest first (filter, EQ, drive, tremolo), then delay,
       chorus, reverb, lo-fi, granular
 - [ ] Stage 5: touch-friendly UI polish, state save/load, VST3 testing in a DAW
@@ -164,4 +165,14 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - Master params saved in the <Master> state element (key = masterDefs()[k].key). Fields: proc.mst[], proc.mstGrComp/mstGrLim for the meters.
 - Tests: /home/claude/fxtest5.cpp (master DSP), headless harness checks master page clicks, limiter ceiling and state.
 - Known minor: limiter sample counter is an int (wraps after ~12 h at 48k; harmless in practice but should be made 64-bit in stage 5).
-- Next: stage 5 (resample/record + export, CPU polish, VST3 tempo sync).
+- Next: stage 5b.
+
+## Stage 5a (resample + export)
+- New row under the header: RESAMPLE [REC] [1/2/4/8/16 bars] [destination]. Destination = "WAV file only" (default) or any track/scene.
+- REC arms; the take starts on the next bar line (transport must be running) and records the FINAL output (after master EQ/comp/limiter) for N bars.
+  The start is delayed by the master chain latency (6 ms) so the loop lands bar-aligned. Press CANCEL to abort.
+- Every take is saved as a 24-bit WAV in Documents\x4_ouroboros\resample_<date>_<time>_<n>bars.wav. If a scene was chosen it is also loaded there
+  (bars set, region reset, free play, loop on) and its path points at the WAV, so it reloads with the project.
+- Recorder is in PluginProcessor (startResample / cancelResample / pollResample; buffers swapped in under dataLock; audio thread writes only in state 2).
+- Master limiter sample counter is now 64-bit.
+- Next: 5b = VST3 host tempo/transport sync, CPU polish.
