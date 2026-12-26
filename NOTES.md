@@ -176,7 +176,7 @@ Push to GitHub -> Actions builds on Windows -> download artifact
   (bars set, region reset, free play, loop on) and its path points at the WAV, so it reloads with the project.
 - Recorder is in PluginProcessor (startResample / cancelResample / pollResample; buffers swapped in under dataLock; audio thread writes only in state 2).
 - Master limiter sample counter is now 64-bit.
-- Next: tape/BBD/12-bit delay modes, BAM-style reverb modes (wishlist), anything from testing.
+- Next: touch-friendly UI polish, anything from testing.
 
 ## Stage 5b-1 (CPU polish, value display)
 - Display fix: Hz parameters below 1 kHz were shown as whole Hz, so slow rates (0.05-5 Hz) looked stuck. Now 2 decimals under 10 Hz, 1 under 100 Hz.
@@ -194,3 +194,15 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - While synced the PLAY button is disabled and the BPM slider is replaced by "HOST nnn BPM". HOST SYNC (third row, right) turns it off to run on the internal clock.
 - The switch is saved with the project. Standalone is unchanged. A host that gives no tempo falls back to the internal clock automatically.
 - Tested headless with a fake play head (tempo, locate, stop, mid-bar start, sync off).
+
+## Stage 5c (delay and reverb modes)
+- Delay (same 15 parameters, three new modes):
+  - Tape: slow wow + fast flutter on the delay time (independent per channel), each repeat loses highs (5 kHz loop filter) and is squashed by tanh saturation, light hiss.
+  - BBD: bandwidth follows the clock (4096 stages, bandwidth about a third of clock/2 delay), so longer delays are darker. 2-pole filter before and after the line, input headroom, hiss.
+  - 12-bit: BIM-style. 12-bit words, fixed 16384-word memory so the sample rate falls as delay time rises (above ~340 ms), anti-alias and reconstruction filters, so you get aliasing grit on long times.
+- Reverb (same 13 parameters, three new modes):
+  - Non-linear: dense Room network gated by the input. Decay = gate length (about a quarter of it, 40 ms to 1.2 s), Bloom / gate fade = how softly it closes.
+  - Primitive: Schroeder reverb (4 combs + 2 all-passes per side) through 12-bit converters at 16 kHz. Dark, metallic, grainy.
+  - Chorus: Hall with deep, faster modulation of the delay lines.
+- Distinct-feeling to check by ear: tape wow amount (about +/-0.2 %), BBD hiss level, primitive brightness. All are easy constants in Fx.h.
+- Tests: /home/claude/fxtest6.cpp (new delay and reverb modes), existing fxtests and the headless harness still pass.

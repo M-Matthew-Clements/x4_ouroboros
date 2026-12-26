@@ -69,7 +69,7 @@ struct Def
 inline const Def& def (int type)
 {
     static const Def none { "- none -", "", 0, {} };
-    static const Def delay { "Delay", "Stereo|Ping-pong|Dual head", 15, {
+    static const Def delay { "Delay", "Stereo|Ping-pong|Dual head|Tape|BBD|12-bit", 15, {
         { "sync",  "Sync",             0.0f,   12.0f,  0.0f,   false, "",   "Free|1/1|1/2|1/4 dotted|1/4|1/4 triplet|1/8 dotted|1/8|1/8 triplet|1/16 dotted|1/16|1/16 triplet|1/32" },
         { "time",  "Time (free)",      8.0f,   3000.0f, 350.0f, true, "ms", nullptr },
         { "ratio", "Ratio R:L / head 2", 0.0f, 6.0f,   0.0f,   false, "",   "1 : 1|3 : 4|2 : 3|1 : 2|3 : 2|4 : 3|2 : 1" },
@@ -85,7 +85,7 @@ inline const Def& def (int type)
         { "fmod",  "Filter mod",       0.0f,   1.0f,   0.0f,   false, "%",  nullptr },
         { "glide", "Time glide",       5.0f,   600.0f, 40.0f,  true,  "ms", nullptr },
         { "hold",  "Hold",             0.0f,   1.0f,   0.0f,   false, "",   "Off|Freeze" } } };
-    static const Def reverb { "Reverb", "Plate|Hall|Room|Bloom", 13, {
+    static const Def reverb { "Reverb", "Plate|Hall|Room|Bloom|Non-linear|Primitive|Chorus", 13, {
         { "pre",    "Pre-delay",       0.0f,    500.0f,  20.0f,   false, "ms", nullptr },
         { "decay",  "Decay",           0.2f,    30.0f,   2.4f,    true,  "s",  nullptr },
         { "size",   "Size",            0.0f,    1.0f,    0.5f,    false, "%",  nullptr },
@@ -98,7 +98,7 @@ inline const Def& def (int type)
         { "mdepth", "Mod depth",       0.0f,    1.0f,    0.35f,   false, "%",  nullptr },
         { "width",  "Width",           0.0f,    1.5f,    1.0f,    false, "%",  nullptr },
         { "freeze", "Freeze",          0.0f,    1.0f,    0.0f,    false, "",   "Off|Freeze" },
-        { "bloom",  "Bloom amount", 0.0f, 1.0f,    0.6f,    false, "%",  nullptr } } };
+        { "bloom",  "Bloom / gate fade", 0.0f, 1.0f,    0.6f,    false, "%",  nullptr } } };
     static const Def chorus { "Chorus / Flanger", "Chorus|Flanger|Ensemble|Vibrato", 11, {
         { "rate",   "Rate",            0.02f,  12.0f,  0.6f,   true,  "Hz", nullptr },
         { "depth",  "Depth",           0.0f,   1.0f,   0.5f,   false, "%",  nullptr },
@@ -267,7 +267,10 @@ struct Rng
 // ---------------------------------------------------------------- delay
 
 // Clean digital stereo delay with a filtered, saturating, modulated feedback path.
-// Modes: 0 stereo, 1 ping-pong, 2 dual head. (Tape / BBD / 12-bit modes can be added as further modes.)
+// Modes: 0 stereo, 1 ping-pong, 2 dual head,
+//   3 tape : wow + flutter on the delay time, a duller loop that loses highs on every repeat, tape-style saturation, hiss
+//   4 BBD  : bucket-brigade line: bandwidth follows the clock, so longer delays are darker (4-pole filtering in and out), input headroom, hiss
+//   5 12-bit: BIM-style converter delay: 12-bit words, fixed memory so the sample rate falls as the delay gets longer (aliasing grit)
 class DelayFx
 {
 public:
@@ -293,6 +296,17 @@ public:
         curL = curR = -1.0f;
         ph = 0.0;
         rng = Rng();
+        for (int c = 0; c < 2; ++c)
+        {
+            bIn[c].reset();
+            bOut[c].reset();
+            tpLp[c] = 0.0f;
+            holdAcc[c] = 0.0;
+            held[c] = 0.0f;
+        }
+        w1 = w2 = w3 = 0.0;
+        tmL = tmR = 0.0f;
+        modTick = 0;
     }
 
     // p: parameters in real units (see def(Delay)). inL/inR are read, wetL/wetR written.
@@ -335,10 +349,43 @@ public:
             curR = tgtR;
         }
 
+        const bool toneMode = mode >= 3;
+        if (mode != 3)
+            tmL = tmR = 0.0f;
+        const float aTape = 1.0f - std::exp (-2.0f * kPi * 5200.0f / (float) sr);
+        const double dWow1 = 0.43 / sr, dWow2 = 0.71 / sr, dFlut = 6.7 / sr;
+
         for (int i = 0; i < n; ++i)
         {
             curL += (tgtL - curL) * k;
             curR += (tgtR - curR) * k;
+
+            if (toneMode && (modTick++ & 7) == 0)
+            {
+                if (mode == 3)                                          // tape transport: wow (slow) + flutter (fast), independent per channel
+                {
+                    w1 += 8.0 * dWow1; w2 += 8.0 * dWow2; w3 += 8.0 * dFlut;
+                    w1 -= std::floor (w1); w2 -= std::floor (w2); w3 -= std::floor (w3);
+                    const float a = std::sin (2.0f * kPi * (float) w1), b = std::sin (2.0f * kPi * (float) w2), f = std::sin (2.0f * kPi * (float) w3);
+                    const float a2 = std::sin (2.0f * kPi * (float) w1 + 1.3f), b2 = std::sin (2.0f * kPi * (float) w2 + 2.1f), f2 = std::sin (2.0f * kPi * (float) w3 + 0.7f);
+                    tmL = 0.0016f * (a + 0.6f * b) + 0.00008f * f;
+                    tmR = 0.0016f * (a2 + 0.6f * b2) + 0.00008f * f2;
+                }
+                else
+                {
+                    const float secs = std::max (0.004f, curL / (float) sr);
+                    if (mode == 4)
+                        bwHz = std::min (std::max (4096.0f / (2.0f * secs) * 0.34f, 1400.0f), 11000.0f);   // clock = stages / (2 * delay); bandwidth ~ a third of it
+                    else
+                        bwHz = std::min (0.45f * (float) sr, 0.45f * std::min ((float) sr, 16384.0f / secs));       // fixed memory -> sample rate falls with time
+                    rEff = std::min ((float) sr, 16384.0f / secs);
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        bIn[c].setup (bwHz, 0.707f, sr);
+                        bOut[c].setup (bwHz, 0.707f, sr);
+                    }
+                }
+            }
 
             // LFO (right channel runs a quarter cycle behind for stereo movement)
             ph += dph;
@@ -351,10 +398,21 @@ public:
             const float lfoL = lfoValue (shape, (float) ph, 0);
             const float lfoR = lfoValue (shape, (float) std::fmod (ph + 0.25, 1.0), 1);
 
-            const float dL = std::max (2.0f, curL + modSamples * lfoL);
-            const float dR = std::max (2.0f, curR + modSamples * lfoR);
+            const float dL = std::max (2.0f, curL * (1.0f + tmL) + modSamples * lfoL);
+            const float dR = std::max (2.0f, curR * (1.0f + tmR) + modSamples * lfoR);
             float xL = lineL.tapFrac (dL);
             float xR = lineR.tapFrac (dR);
+            if (mode >= 4)                                              // reconstruction / output filter of the BBD or converter
+            {
+                float lo, hi;
+                bOut[0].run (xL, lo, hi); xL = lo;
+                bOut[1].run (xR, lo, hi); xR = lo;
+                if (mode == 4)
+                {
+                    xL += 0.00022f * rng.next();                        // companding / clock hiss
+                    xR += 0.00022f * rng.next();
+                }
+            }
             if (mode == 2)                                              // second head on each channel
             {
                 const float d2L = std::max (2.0f, head2 * (curL / tgtL) + modSamples * lfoR);
@@ -380,6 +438,11 @@ public:
                 }
                 yL = feedbackFilter (0, yL, g, drive);
                 yR = feedbackFilter (1, yR, g, drive);
+                if (mode == 3)                                          // each repeat loses highs and is squashed a little by the tape
+                {
+                    tpLp[0] += aTape * (yL - tpLp[0]); yL = fastTanh (tpLp[0] * 1.5f) * (1.0f / 1.5f);
+                    tpLp[1] += aTape * (yR - tpLp[1]); yR = fastTanh (tpLp[1] * 1.5f) * (1.0f / 1.5f);
+                }
             }
 
             float pushL, pushR;
@@ -395,6 +458,37 @@ public:
                 const float fr = (1.0f - cross) * yR + cross * yL;
                 pushL = inL[i] * inGain + fl * fbg;
                 pushR = inR[i] * inGain + fr * fbg;
+            }
+            if (mode == 3)
+            {
+                pushL += 0.00018f * rng.next();                         // tape hiss
+                pushR += 0.00018f * rng.next();
+            }
+            else if (mode >= 4)
+            {
+                float lo, hi;
+                if (mode == 4)                                          // BBD input: limited headroom, then the anti-alias filter
+                {
+                    pushL = fastTanh (pushL * 1.2f) * (1.0f / 1.2f);
+                    pushR = fastTanh (pushR * 1.2f) * (1.0f / 1.2f);
+                }
+                bIn[0].run (pushL, lo, hi); pushL = lo;
+                bIn[1].run (pushR, lo, hi); pushR = lo;
+                if (mode == 5)                                          // 12-bit words at a falling sample rate
+                {
+                    const double inc = (double) rEff / sr;
+                    float* src[2] = { &pushL, &pushR };
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        holdAcc[c] += inc;
+                        if (holdAcc[c] >= 1.0)
+                        {
+                            holdAcc[c] -= 1.0;
+                            held[c] = std::floor (std::max (-1.0f, std::min (0.9995f, *src[c])) * 2048.0f + 0.5f) * (1.0f / 2048.0f);
+                        }
+                        *src[c] = held[c];
+                    }
+                }
             }
             lineL.push (softClip (pushL));
             lineR.push (softClip (pushR));
@@ -420,13 +514,17 @@ private:
         lp[c].run (v, low, tmp);
         v = low;
         if (drive > 0.001f)
-            v = std::tanh (g * v) / g;                                  // unity gain for small signals
+            v = fastTanh (g * v) / g;                                   // unity gain for small signals
         return v;
     }
 
     double sr = 48000.0;
     Line lineL, lineR;
-    Svf hp[2], lp[2];
+    Svf hp[2], lp[2], bIn[2], bOut[2];
+    float tpLp[2] = { 0, 0 }, held[2] = { 0, 0 };
+    double holdAcc[2] = { 0, 0 }, w1 = 0, w2 = 0, w3 = 0;
+    float tmL = 0.0f, tmR = 0.0f, bwHz = 8000.0f, rEff = 48000.0f;
+    int modTick = 0;
     float curL = -1.0f, curR = -1.0f;
     float rndCur[2] = { 0, 0 }, rndTgt[2] = { 0, 0 };
     double ph = 0.0;
@@ -440,6 +538,9 @@ private:
 //   1 Hall  : 16-line feedback delay network, long lines, Householder mixing, modulated, two-band damping
 //   2 Room  : the same network with short lines plus a set of early reflections
 //   3 Bloom : Hall with a regenerating diffuser in front, so the tail swells after each onset
+//   4 Non-linear : dense room tail cut off by a gate that opens on each hit. Decay = gate length (about a quarter of it), Bloom/gate fade = how softly it closes
+//   5 Primitive  : late-70s Schroeder reverb (4 combs + 2 all-passes) through 12-bit converters at ~16 kHz: grainy, metallic, dark
+//   6 Chorus     : Hall with deep, fast modulation of every delay line, for a thick shimmering tail (BAM-style "chorus" algorithm)
 class ReverbFx
 {
 public:
@@ -476,6 +577,8 @@ public:
         for (int i = 0; i < 4; ++i) bAp[i].init ((int) (700 * sr / 48000.0) + 32);
         erL.init ((int) (0.12 * sr));
         erR.init ((int) (0.12 * sr));
+        for (int c = 0; c < 4; ++c) { cbL[c].init ((int) (0.12 * sr)); cbR[c].init ((int) (0.12 * sr)); }
+        for (int c = 0; c < 2; ++c) { paL[c].init ((int) (0.02 * sr)); paR[c].init ((int) (0.02 * sr)); }
         reset();
     }
 
@@ -493,6 +596,12 @@ public:
         dampL = dampR = lowL = lowR = outL = outR = 0.0f;
         for (int i = 0; i < kN; ++i) { fLp[i] = fLow[i] = 0.0f; modPrev[i] = modNext[i] = 0.0f; }
         fdnTick = 0;
+        for (int c = 0; c < 4; ++c) { cbL[c].clear(); cbR[c].clear(); cbLp[0][c] = cbLp[1][c] = 0.0f; }
+        for (int c = 0; c < 2; ++c) { paL[c].clear(); paR[c].clear(); }
+        pAcc = 0.0;
+        pHold[0] = pHold[1] = pLpIn[0] = pLpIn[1] = pOut[0] = pOut[1] = 0.0f;
+        gateTimer = 0;
+        gateGain = 0.0f;
         lfo1 = lfo2 = 0.0;
         sizeCur = -1.0f;
         gCurL = gCurR = -1.0f;
@@ -507,8 +616,9 @@ public:
         const float mrate = p[8], mdepth = p[9], width = p[10];
         const bool freeze = p[11] > 0.5f;
         const float bloom = p[12];
-        const int m = std::max (0, std::min (3, mode));
-        if (m != lastMode)
+        const int um = std::max (0, std::min (6, mode));
+        const int m = um == 4 ? 2 : um == 6 ? 1 : um == 5 ? 5 : um;        // engine algorithm behind each user-facing mode
+        if (um != lastMode)
         {
             if (lastMode >= 0)
             {
@@ -517,8 +627,20 @@ public:
                 for (auto& l : bAp) l.clear();
                 bloomLine.clear();
                 for (int i = 0; i < kN; ++i) fLp[i] = fLow[i] = 0.0f;
+                for (int c = 0; c < 4; ++c) { cbL[c].clear(); cbR[c].clear(); cbLp[0][c] = cbLp[1][c] = 0.0f; }
+                for (int c = 0; c < 2; ++c) { paL[c].clear(); paR[c].clear(); }
+                gateTimer = 0;
+                gateGain = 0.0f;
             }
-            lastMode = m;
+            lastMode = um;
+        }
+        float rtE = rt60, mrateE = mrate, mdepthE = mdepth;
+        if (um == 4)
+            rtE = 1.6f;
+        if (um == 6)
+        {
+            mdepthE = std::min (1.0f, mdepth * 2.4f + 0.4f);
+            mrateE = mrate * 1.7f;
         }
 
         const float sizeTgt = 0.5f * std::pow (4.0f, sizeP);               // 0.5 .. 2.0
@@ -551,8 +673,25 @@ public:
             float oL = 0.0f, oR = 0.0f;
             if (m == 0)
                 plateStep (xl, xr, oL, oR, rt60, diff, aDamp, lowAmt, aLowBand, mrate, mdepth, freeze);
+            else if (m == 5)
+                primitiveStep (xl, xr, oL, oR, rt60, aDamp, freeze);
             else
-                fdnStep (xl, xr, oL, oR, m, rt60, diff, aDamp, lowAmt, aLowBand, mrate, mdepth, freeze, bloom);
+                fdnStep (xl, xr, oL, oR, m, rtE, diff, aDamp, lowAmt, aLowBand, mrateE, mdepthE, freeze, bloom);
+
+            if (um == 4)                                                   // gate: opens on a hit, holds, then closes
+            {
+                const float peak = std::max (std::fabs (inL[i]), std::fabs (inR[i]));
+                if (peak > 0.03f)
+                    gateTimer = std::max (2, (int) (std::min (1.2f, std::max (0.04f, rt60 * 0.25f)) * (float) sr));
+                else if (gateTimer > 0)
+                    --gateTimer;
+                const float tgt = gateTimer > 0 ? 1.0f : 0.0f;
+                const float relS = (0.004f + 0.2f * bloom) * (float) sr;
+                const float kG = tgt > gateGain ? 1.0f - std::exp (-1.0f / (0.001f * (float) sr)) : 1.0f - std::exp (-1.0f / relS);
+                gateGain += (tgt - gateGain) * kG;
+                oL *= gateGain;
+                oR *= gateGain;
+            }
 
             const float mid = 0.5f * (oL + oR), side = 0.5f * (oL - oR) * width;
             wetL[i] = mid + side;
@@ -569,6 +708,48 @@ private:
         const float wv = x + g * z;
         l.push (wv);
         return z - g * wv;
+    }
+
+    // ------------------------------------------------ primitive (Schroeder through crude converters)
+    static inline float q12 (float x) { return std::floor (std::max (-1.0f, std::min (0.9995f, x)) * 2048.0f + 0.5f) * (1.0f / 2048.0f); }
+
+    void primitiveStep (float xl, float xr, float& oL, float& oR, float rt60, float aDamp, bool freeze)
+    {
+        static const float msL[4] = { 29.7f, 37.1f, 41.1f, 43.7f }, msR[4] = { 31.3f, 38.9f, 42.9f, 46.1f };
+        pAcc += 16000.0 / sr;
+        if (pAcc >= 1.0)
+        {
+            pAcc -= 1.0;
+            pLpIn[0] += 0.45f * (xl - pLpIn[0]);                           // crude anti-alias before the converter
+            pLpIn[1] += 0.45f * (xr - pLpIn[1]);
+            pHold[0] = q12 (pLpIn[0] * 1.2f);
+            pHold[1] = q12 (pLpIn[1] * 1.2f);
+        }
+        float sumL = 0.0f, sumR = 0.0f;
+        for (int c = 0; c < 4; ++c)
+        {
+            const int dl = std::max (8, iround (msL[c] * 0.001 * sr * sizeCur)), dr = std::max (8, iround (msR[c] * 0.001 * sr * sizeCur));
+            const float gl = freeze ? 1.0f : std::exp (-6.907755f * (float) dl / ((float) sr * rt60));
+            const float gr = freeze ? 1.0f : std::exp (-6.907755f * (float) dr / ((float) sr * rt60));
+            const float yl = cbL[c].tap (dl), yr = cbR[c].tap (dr);
+            cbLp[0][c] += aDamp * (yl - cbLp[0][c]);
+            cbLp[1][c] += aDamp * (yr - cbLp[1][c]);
+            cbL[c].push (softClip (pHold[0] * 0.5f + gl * cbLp[0][c]));
+            cbR[c].push (softClip (pHold[1] * 0.5f + gr * cbLp[1][c]));
+            sumL += yl;
+            sumR += yr;
+        }
+        float vl = sumL * 0.30f, vr = sumR * 0.30f;
+        static const int apMs10[2] = { 50, 17 };                            // all-pass delays in 0.1 ms
+        for (int a = 0; a < 2; ++a)
+        {
+            vl = allpass (paL[a], std::max (4, iround (apMs10[a] * 0.0001 * sr)), 0.7f, vl);
+            vr = allpass (paR[a], std::max (4, iround ((apMs10[a] + 4 + 3 * a) * 0.0001 * sr)), 0.7f, vr);
+        }
+        pOut[0] += 0.5f * (q12 (vl) - pOut[0]);                              // output converter and reconstruction
+        pOut[1] += 0.5f * (q12 (vr) - pOut[1]);
+        oL = pOut[0];
+        oR = pOut[1];
     }
 
     // ------------------------------------------------ plate (Dattorro)
@@ -771,6 +952,11 @@ private:
 
     double sr = 48000.0;
     int lastMode = -1;
+    Line cbL[4], cbR[4], paL[2], paR[2];
+    float cbLp[2][4] = {}, pHold[2] = { 0, 0 }, pLpIn[2] = { 0, 0 }, pOut[2] = { 0, 0 };
+    double pAcc = 0.0;
+    int gateTimer = 0;
+    float gateGain = 0.0f;
     // shared
     Line preL, preR;
     float hpZ[2] = { 0, 0 }, lpZ[2] = { 0, 0 };
