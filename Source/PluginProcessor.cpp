@@ -314,7 +314,7 @@ void X4Processor::applyLoaded (int t, int k, std::shared_ptr<SampleData> sd, con
     sc.start = 0.0f;
     sc.end = 1.0f;
     sc.stretch = StretchOff;                // new samples start in free play
-    const double barSec = 240.0 / (double) bpmParam->load();
+    const double barSec = 240.0 / (double) bpmNow();
     const double est = ((double) sd->buf.getNumSamples() / sd->rate) / barSec;
     int best = 1;
     double bestDist = 1e9;
@@ -343,7 +343,7 @@ bool X4Processor::startResample (int bars, int destT, int destK)
         return false;
     }
     bars = juce::jlimit (1, 16, bars);
-    const double barLen = 240.0 / (double) bpmParam->load() * hostRate;
+    const double barLen = 240.0 / (double) bpmNow() * hostRate;
     const int target = (int) std::llround (barLen * bars);
     const juce::int64 bytes = (juce::int64) target * 2 * (juce::int64) sizeof (float);
     if (destT >= 0)
@@ -552,6 +552,58 @@ void X4Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
     float* L = buffer.getWritePointer (0);
     float* R = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : L;
 
+    // ---- host sync: follow the host's tempo, play state and bar position (plugin builds only) ----
+    bool syncedNow = false;
+    effBpm = bpmParam->load();
+    if (canHostSync() && hostSyncOn.load())
+        if (auto* ph = getPlayHead())
+            if (auto pos = ph->getPosition())
+                if (auto hb = pos->getBpm())
+                {
+                    syncedNow = true;
+                    const double bpmH = juce::jlimit (20.0, 400.0, *hb);
+                    effBpm = (float) bpmH;
+                    hostBpmShown = (float) bpmH;
+                    const bool playing = pos->getIsPlaying();
+                    const double barLenH = 240.0 / bpmH * hostRate;
+                    double hostBars = 0.0;
+                    bool havePpq = false;
+                    if (auto ppq = pos->getPpqPosition())
+                    {
+                        hostBars = *ppq / 4.0;                       // one "bar" here is always 4 beats
+                        havePpq = true;
+                    }
+                    if (playing && ! running.load())
+                    {
+                        running = true;
+                        if (havePpq)
+                        {
+                            const double ph0 = hostBars - std::floor (hostBars);
+                            clockPos = ph0 * barLenH;
+                            barCount = 0;
+                            needBar = ph0 * barLenH < 8.0;           // joined mid-bar: wait for the next bar line
+                            wasRunning = true;                       // suppress the default restart below
+                        }
+                    }
+                    else if (! playing && running.load())
+                        running = false;
+                    else if (playing && havePpq && running.load() && ! needBar)
+                    {
+                        // keep locked: only correct real jumps (host loop, locate), not rounding drift
+                        const double ph0 = hostBars - std::floor (hostBars);
+                        double diff = ph0 * barLenH - clockPos;
+                        if (diff > 0.5 * barLenH) diff -= barLenH;
+                        if (diff < -0.5 * barLenH) diff += barLenH;
+                        if (std::abs (diff) > 0.02 * hostRate)
+                        {
+                            clockPos = ph0 * barLenH;
+                            if (clockPos < 8.0)
+                                needBar = true;
+                        }
+                    }
+                }
+    hostSynced = syncedNow;
+
     const bool run = running.load();
     if (run && ! wasRunning)
     {
@@ -574,7 +626,7 @@ void X4Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
         }
     wasRunning = run;
 
-    const double barLen = 240.0 / (double) bpmParam->load() * hostRate;
+    const double barLen = 240.0 / (double) bpmNow() * hostRate;
     masterGain.setTargetValue (juce::Decibels::decibelsToGain (masterParam->load()));
 
     nBarStarts = 0;
@@ -916,7 +968,7 @@ void X4Processor::lfoPrepare (Voice& v, const Scene& sc, int n, double barLen)
     const int sy = juce::jlimit (0, 7, sc.lsync.load());
     if (sy > 0)
     {
-        v.lfoInc = (double) bpmParam->load() / 60.0 / beats[sy] / hostRate;
+        v.lfoInc = (double) bpmNow() / 60.0 / beats[sy] / hostRate;
         v.lfoPh = ((double) (barCount - 1) * 4.0 + clockPos / barLen * 4.0) / beats[sy];
     }
     else
@@ -1240,7 +1292,7 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
 
 void X4Processor::renderBuses (float* L, float* R, int n, const float* keyPk)
 {
-    const double bpm = (double) bpmParam->load();
+    const double bpm = (double) bpmNow();
     // musical position (beats) at the start of this chunk, for synced effects; free-runs when the transport is stopped
     double beat0;
     if (running.load())
@@ -1980,6 +2032,7 @@ juce::AudioProcessorEditor* X4Processor::createEditor()
 void X4Processor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::XmlElement xml ("X4State");
+    xml.setAttribute ("hostSync", (int) hostSyncOn.load());
     if (auto p = apvts.copyState().createXml())
         xml.addChildElement (p.release());
 
@@ -2088,6 +2141,8 @@ void X4Processor::setStateInformation (const void* data, int sizeInBytes)
     if (xml == nullptr || ! xml->hasTagName ("X4State"))
         return;
 
+    hostSyncOn = xml->getIntAttribute ("hostSync", 1) != 0;
+    effBpm = bpmParam->load();
     if (auto* a = xml->getChildByName (apvts.state.getType().toString()))
         apvts.replaceState (juce::ValueTree::fromXml (*a));
 

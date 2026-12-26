@@ -1555,6 +1555,16 @@ X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiP
 {
     setLookAndFeel (&laf);
 
+    addChildComponent (hostLabel);
+    hostLabel.setJustificationType (juce::Justification::centredLeft);
+    hostLabel.setColour (juce::Label::textColourId, juce::Colour (0xff7fd1a0));
+    if (proc.canHostSync())
+    {
+        addAndMakeVisible (syncBtn);
+        syncBtn.setClickingTogglesState (true);
+        syncBtn.setToggleState (proc.hostSyncOn.load(), juce::dontSendNotification);
+        syncBtn.onClick = [this] { proc.hostSyncOn = syncBtn.getToggleState(); };
+    }
     addAndMakeVisible (recBtn);
     addAndMakeVisible (recBars);
     addAndMakeVisible (recDest);
@@ -1687,6 +1697,7 @@ void X4Editor::resized()
     transportBtn.setBounds (top.removeFromLeft (110));
     top.removeFromLeft (14);
     bpmLabel.setBounds (top.removeFromLeft (38));
+    hostLabel.setBounds (top.getX(), top.getY(), 210, top.getHeight());
     bpm.setBounds (top.removeFromLeft (210));
     top.removeFromLeft (14);
     masterLabel.setBounds (top.removeFromLeft (56));
@@ -1712,6 +1723,8 @@ void X4Editor::resized()
     third.removeFromLeft (8);
     recDest.setBounds (third.removeFromLeft (190).reduced (0, 2));
     third.removeFromLeft (12);
+    if (proc.canHostSync())
+        syncBtn.setBounds (third.removeFromRight (110).reduced (0, 1));
     recInfo.setBounds (third);
 
     r.removeFromTop (4);
@@ -1766,6 +1779,17 @@ void X4Editor::timerCallback()
         fxPage.refresh();
 
     const bool run = proc.isRunning();
+    {
+        const bool hs = proc.isHostSynced();
+        if (hostLabel.isVisible() != hs)
+        {
+            hostLabel.setVisible (hs);
+            bpm.setVisible (! hs);
+        }
+        transportBtn.setEnabled (! hs);
+        if (hs)
+            hostLabel.setText ("HOST  " + juce::String (proc.hostBpmShown.load(), 1) + " BPM", juce::dontSendNotification);
+    }
     transportBtn.setButtonText (run ? "STOP" : "PLAY");
     transportBtn.setToggleState (run, juce::dontSendNotification);
 

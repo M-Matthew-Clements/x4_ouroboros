@@ -40,7 +40,7 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - [x] Stage 4d: master EQ, compressor, limiter. Controls live on the FX BUSES page (a "MASTER" section), NOT on the tracks page.
 - [x] Stage 5a: resample + WAV export
 - [x] Stage 5b-1: CPU polish + display fix
-- [ ] Stage 5b-2: VST3 host tempo sync / transport
+- [x] Stage 5b-2: VST3 host tempo sync / transport
 - [ ] Stage 4: FX, simplest first (filter, EQ, drive, tremolo), then delay,
       chorus, reverb, lo-fi, granular
 - [ ] Stage 5: touch-friendly UI polish, state save/load, VST3 testing in a DAW
@@ -176,7 +176,7 @@ Push to GitHub -> Actions builds on Windows -> download artifact
   (bars set, region reset, free play, loop on) and its path points at the WAV, so it reloads with the project.
 - Recorder is in PluginProcessor (startResample / cancelResample / pollResample; buffers swapped in under dataLock; audio thread writes only in state 2).
 - Master limiter sample counter is now 64-bit.
-- Next: 5b-2 (VST3 tempo sync).
+- Next: tape/BBD/12-bit delay modes, BAM-style reverb modes (wishlist), anything from testing.
 
 ## Stage 5b-1 (CPU polish, value display)
 - Display fix: Hz parameters below 1 kHz were shown as whole Hz, so slow rates (0.05-5 Hz) looked stuck. Now 2 decimals under 10 Hz, 1 under 100 Hz.
@@ -186,3 +186,11 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - CMake: /arch:AVX2 on MSVC (option X4_AVX2, turn OFF if a build must run on pre-2013 CPUs) and link-time optimisation (juce_recommended_lto_flags).
 - Profile harness: PROFILE=1 ./x4test prints % of one core for 4 tracks + each effect (headless test in /home/claude/test).
 - Reference numbers (Linux desktop core, 48k/256): 4 tracks looping ~1.7 %, +time-stretch ~4 %, reverb ~0.6-1.1 %, 4x soft distortion ~0.6 %, chorus ensemble ~1.3 %.
+
+## Stage 5b-2 (host tempo / transport sync, plugin builds only)
+- In the VST3 (not the standalone) the engine follows the host: tempo (effBpm replaces the BPM slider), play/stop, and bar position from the host PPQ.
+  One "bar" is always 4 beats, whatever the host time signature says.
+- Press play mid-bar and the engine waits for the next bar line, so launches stay on the host grid. A host loop or locate re-locks within one block.
+- While synced the PLAY button is disabled and the BPM slider is replaced by "HOST nnn BPM". HOST SYNC (third row, right) turns it off to run on the internal clock.
+- The switch is saved with the project. Standalone is unchanged. A host that gives no tempo falls back to the internal clock automatically.
+- Tested headless with a fake play head (tempo, locate, stop, mid-bar start, sync off).

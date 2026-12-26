@@ -267,7 +267,8 @@ private:
     int pageShown = 0;
     FxPage fxPage;
     juce::Slider bpm, master;
-    juce::Label bpmLabel, masterLabel, cpuLabel, statusLabel;
+    juce::Label bpmLabel, masterLabel, cpuLabel, statusLabel, hostLabel;
+    juce::TextButton syncBtn { "HOST SYNC" };
     MemMeter mem;
     // resample controls (stage 5a)
     juce::TextButton recBtn { "REC" };

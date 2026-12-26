@@ -161,6 +161,11 @@ public:
 
     // ---- UI-facing API (message thread) ----
     void setRunning (bool r) { running = r; }
+    std::atomic<bool> hostSyncOn { true };           // user switch (plugin builds only)
+    std::atomic<float> hostBpmShown { 0.0f };
+    float bpmNow() const { return effBpm.load(); }
+    bool isHostSynced() const { return hostSynced.load(); }
+    bool canHostSync() const { return wrapperType != wrapperType_Standalone; }
     bool isRunning() const { return running.load(); }
     void toggleArm (int t) { tracks[t].forceMode = 0; tracks[t].armed = ! tracks[t].armed.load(); }
     void pickScene (int t, int k);
@@ -351,6 +356,8 @@ private:
     std::atomic<bool> running { false };
 
     std::atomic<float>* bpmParam = nullptr;
+    std::atomic<bool> hostSynced { false };          // true while the host is giving us tempo and transport
+    std::atomic<float> effBpm { 96.0f };             // tempo actually in use: host tempo when synced, else the BPM parameter
     std::atomic<float>* masterParam = nullptr;
     std::atomic<float>* fadeParam = nullptr;
     std::atomic<float>* hitNowParam = nullptr;
