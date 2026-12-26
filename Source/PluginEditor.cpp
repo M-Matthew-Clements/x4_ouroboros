@@ -5,7 +5,9 @@ static juce::String busName (int i) { return juce::String::charToString ((juce::
 static juce::String fmtFx (const fx::ParamDef& d, double v)
 {
     const juce::String u (d.unit);
-    if (u == "Hz")  return v >= 1000.0 ? juce::String (v / 1000.0, v >= 10000.0 ? 0 : 1) + " kHz" : juce::String (juce::roundToInt (v)) + " Hz";
+    if (u == "Hz")  return v >= 1000.0 ? juce::String (v / 1000.0, v >= 10000.0 ? 1 : 2) + " kHz"
+                                       : v >= 100.0 ? juce::String (juce::roundToInt (v)) + " Hz"
+                                       : juce::String (v, v >= 10.0 ? 1 : 2) + " Hz";
     if (u == "st")  return (v > 0.005 ? "+" : "") + juce::String (v, 1) + " st";
     if (u == "x")   return juce::String (v, 2) + "x";
     if (u == "bit") return juce::String (v, 1) + " bit";
@@ -520,7 +522,7 @@ TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p), envView (p), lfo
             addChildComponent (*b);
         setupKnob (lRate, "Rate", 0.05, 50.0, 0.01, 0.3, [this] (float v) { S().lrate = v; });
         setupKnob (lDepth, "Depth", 0.0, 1.0, 0.01, 1.0, [this] (float v) { S().ldepth = v; });
-        lRate.s.textFromValueFunction = [] (double v) { return juce::String (v, v < 1.0 ? 2 : 1) + " Hz"; };
+        lRate.s.textFromValueFunction = [] (double v) { return juce::String (v, v < 10.0 ? 2 : 1) + " Hz"; };
         lDepth.s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + " %"; };
         for (auto* k : { &lRate, &lDepth })
         {

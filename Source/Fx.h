@@ -15,6 +15,39 @@ constexpr float kPi = 3.14159265358979f;
 
 enum Type { None = 0, Delay = 1, Reverb = 2, Chorus = 3, Distort = 4, Lofi = 5, Tremolo = 6, Slicer = 7, Granular = 8, NumTypes = 9 };
 
+
+// ---- fast math (accurate to ~1e-5, plenty for waveshaping) ----
+inline float fastExp2 (float x)
+{
+    x = std::max (-120.0f, std::min (120.0f, x));
+    int fi = (int) x;                              // floor without a libm call
+    if ((float) fi > x) --fi;
+    const float fl = (float) fi;
+    const float f = x - fl;
+    const float p = 1.0f + f * (0.69314718f + f * (0.24022651f + f * (0.05550411f + f * (0.00961813f + f * (0.00133336f + f * (0.000154035f + f * 0.0000152527f))))));
+    union { float f; uint32_t u; } v;
+    v.u = (uint32_t) (fi + 127) << 23;
+    return p * v.f;
+}
+inline float fastLog2 (float x)                 // x > 0
+{
+    union { float f; uint32_t u; } v;
+    v.f = x;
+    const int e = (int) (v.u >> 23) - 127;
+    v.u = (v.u & 0x007fffffu) | 0x3f800000u;     // mantissa in [1, 2)
+    const float m = v.f;
+    const float s = (m - 1.0f) / (m + 1.0f);
+    const float s2 = s * s;
+    return (float) e + 2.8853901f * s * (1.0f + s2 * (0.33333333f + s2 * (0.2f + s2 * (0.14285714f + s2 * 0.11111111f))));
+}
+inline int iround (double x) { return (int) (x + (x >= 0.0 ? 0.5 : -0.5)); }   // lround without the libm call
+inline float fastExp (float x) { return fastExp2 (x * 1.44269504f); }
+inline float fastTanh (float x)
+{
+    x = std::max (-9.0f, std::min (9.0f, x));
+    return 1.0f - 2.0f / (1.0f + fastExp2 (x * 2.88539008f));
+}
+
 struct ParamDef
 {
     const char* key;
@@ -268,9 +301,9 @@ public:
         static const float beats[13] = { 0.0f, 4.0f, 2.0f, 1.5f, 1.0f, 0.6666667f, 0.75f, 0.5f, 0.3333333f, 0.375f, 0.25f, 0.1666667f, 0.125f };
         static const float ratios[7] = { 1.0f, 0.75f, 0.6666667f, 0.5f, 1.5f, 1.3333333f, 2.0f };
 
-        const int sync = std::max (0, std::min (12, (int) std::lround (p[0])));
+        const int sync = std::max (0, std::min (12, iround (p[0])));
         const float timeMs = p[1];
-        const float ratio = ratios[std::max (0, std::min (6, (int) std::lround (p[2])))];
+        const float ratio = ratios[std::max (0, std::min (6, iround (p[2])))];
         const float fb = std::max (0.0f, std::min (1.1f, p[3]));
         const float cross = p[4];
         const float hpHz = p[5], lpHz = p[6];
@@ -278,7 +311,7 @@ public:
         const float drive = p[8];
         const double rate = (double) p[9];
         const float depth = p[10];
-        const int shape = std::max (0, std::min (2, (int) std::lround (p[11])));
+        const int shape = std::max (0, std::min (2, iround (p[11])));
         const float fmod = p[12];
         const float glideMs = p[13];
         const bool hold = p[14] > 0.5f;
@@ -337,7 +370,7 @@ public:
             {
                 if (i % 16 == 0)                                        // filter coefficients, modulated by the LFO
                 {
-                    const float mod = std::pow (2.0f, fmod * 2.0f * lfoL);
+                    const float mod = fastExp2 (fmod * 2.0f * lfoL);
                     const float lpEff = std::min (20000.0f, std::max (200.0f, lpHz * mod));
                     for (int c = 0; c < 2; ++c)
                     {
@@ -546,11 +579,11 @@ private:
         auto len = [&] (int n29) { return std::max (2.0f, (float) (n29 * base)); };
         const bool moving = std::fabs (sizeCur - lastSizeForRound) > 1.0e-5f;
         lastSizeForRound = sizeCur;
-        auto rd = [&] (const Line& l, float d) { return moving ? l.tapLin (d) : l.tap ((int) std::lround (d)); };
+        auto rd = [&] (const Line& l, float d) { return moving ? l.tapLin (d) : l.tap (iround (d)); };
 
         const float x = 0.5f * (xl + xr);
         const float dIn1 = 0.75f * diff, dIn2 = 0.625f * diff, dd1 = 0.7f * diff, dd2 = 0.5f * diff;
-        const int lIa[4] = { (int) std::lround (len (142)), (int) std::lround (len (107)), (int) std::lround (len (379)), (int) std::lround (len (277)) };
+        const int lIa[4] = { iround (len (142)), iround (len (107)), iround (len (379)), iround (len (277)) };
         float v = x;
         v = allpass (pia[0], lIa[0], dIn1, v);
         v = allpass (pia[1], lIa[1], dIn1, v);
@@ -577,7 +610,7 @@ private:
         // left branch
         float yl = v + outR;
         {
-            const float z = freeze ? mapL.tap (std::max (3, (int) std::lround (lMapL))) : mapL.tapFrac (std::max (3.0f, lMapL + mod1));
+            const float z = freeze ? mapL.tap (std::max (3, iround (lMapL))) : mapL.tapFrac (std::max (3.0f, lMapL + mod1));
             const float wv = yl - dd1 * z;
             mapL.push (wv);
             yl = z + dd1 * wv;
@@ -599,7 +632,7 @@ private:
         // right branch
         float yr = v + outL;
         {
-            const float z = freeze ? mapR.tap (std::max (3, (int) std::lround (lMapR))) : mapR.tapFrac (std::max (3.0f, lMapR + mod2));
+            const float z = freeze ? mapR.tap (std::max (3, iround (lMapR))) : mapR.tapFrac (std::max (3.0f, lMapR + mod2));
             const float wv = yr - dd1 * z;
             mapR.push (wv);
             yr = z + dd1 * wv;
@@ -647,8 +680,8 @@ private:
         for (int i = 0; i < 4; ++i)
         {
             const float gcoef = i < 2 ? dc : dc * 0.85f;
-            dl = allpass (fiaL[i], std::max (2, (int) std::lround (fial[i] * sr / 48000.0)), gcoef, dl);
-            dr = allpass (fiaR[i], std::max (2, (int) std::lround (fiar[i] * sr / 48000.0)), gcoef, dr);
+            dl = allpass (fiaL[i], std::max (2, iround (fial[i] * sr / 48000.0)), gcoef, dl);
+            dr = allpass (fiaR[i], std::max (2, iround (fiar[i] * sr / 48000.0)), gcoef, dr);
         }
 
         // bloom: a regenerating diffuser in front of the network makes the tail swell after the onset
@@ -659,7 +692,7 @@ private:
             const float mono = 0.5f * (dl + dr);
             float v = mono + bfb * bloomLine.tapFrac (tb);
             for (int i = 0; i < 4; ++i)
-                v = allpass (bAp[i], std::max (2, (int) std::lround ((233 + 97 * i) * sr / 48000.0)), 0.6f, v);
+                v = allpass (bAp[i], std::max (2, iround ((233 + 97 * i) * sr / 48000.0)), 0.6f, v);
             bloomLine.push (softClip (v));
             dl = 0.65f * dl + 0.35f * v;
             dr = 0.65f * dr + 0.35f * v;
@@ -676,8 +709,8 @@ private:
             float gk = 0.62f;
             for (int k = 0; k < 7; ++k)
             {
-                erOutL += gk * ((k & 1) ? -1.0f : 1.0f) * erR.tap ((int) std::lround (tl[k] * 0.001 * sr * sizeCur) + 1);
-                erOutR += gk * ((k & 1) ? 1.0f : -1.0f) * erL.tap ((int) std::lround (tr[k] * 0.001 * sr * sizeCur) + 1);
+                erOutL += gk * ((k & 1) ? -1.0f : 1.0f) * erR.tap (iround (tl[k] * 0.001 * sr * sizeCur) + 1);
+                erOutR += gk * ((k & 1) ? 1.0f : -1.0f) * erL.tap (iround (tr[k] * 0.001 * sr * sizeCur) + 1);
                 gk *= 0.8f;
             }
         }
@@ -694,7 +727,7 @@ private:
                 const float ms = lineMs * jit[i];
                 lineMs *= growth;
                 lenC[i] = std::max (3.0f, ms * 0.001f * (float) sr * sizeCur);
-                apC[i] = std::max (2, (int) std::lround ((0.0031f + 0.0009f * (float) i) * (float) sr * (0.6f + 0.4f * sizeCur)));
+                apC[i] = std::max (2, iround ((0.0031f + 0.0009f * (float) i) * (float) sr * (0.6f + 0.4f * sizeCur)));
                 gC[i] = freeze ? 1.0f : std::exp (-6.907755f * (lenC[i] + (float) apC[i]) / ((float) sr * rt60));   // -60 dB per rt60
                 modPrev[i] = modNext[i];
                 modNext[i] = modDepth * (float) std::sin ((lfo1 + 16.0 * dLfo) * (1.0 + 0.0617 * i) + 0.9 * i);
@@ -710,7 +743,7 @@ private:
         {
             const float mod = modPrev[i] + (modNext[i] - modPrev[i]) * std::min (1.0f, modFrac);
             const float len = lenC[i];
-            const float tapv = freeze ? fl[i].tap (std::max (3, (int) std::lround (len)))
+            const float tapv = freeze ? fl[i].tap (std::max (3, iround (len)))
                                       : fl[i].tapFrac (std::max (3.0f, len + mod));
             accL += sgnL[i] * tapv;
             accR += sgnR[i] * tapv;
@@ -789,10 +822,10 @@ public:
         const float depth = std::max (0.0f, std::min (1.0f, p[1]));
         const float delayMs = std::max (0.1f, std::min (30.0f, p[2]));
         const float fb = std::max (-0.95f, std::min (0.95f, p[3]));
-        const int voicesSel = std::max (0, std::min (3, (int) std::lround (p[4]))) + 1;
+        const int voicesSel = std::max (0, std::min (3, iround (p[4]))) + 1;
         const float spread = std::max (0.0f, std::min (1.0f, p[5]));
         const float stereoPh = std::max (0.0f, std::min (1.0f, p[6]));
-        const int shape = std::max (0, std::min (2, (int) std::lround (p[7])));
+        const int shape = std::max (0, std::min (2, iround (p[7])));
         const float drift = std::max (0.0f, std::min (1.0f, p[8]));
         const float cTone = coefLP (p[9], sr);
         const float cLow = coefLP (p[10], sr);
@@ -892,15 +925,18 @@ private:
 struct HalfBand
 {
     static constexpr int kMaxK = 21;
+    static constexpr int kTaps = 24;     // coefficients padded with zeros to a multiple of 4 (SIMD friendly)
+    static constexpr int kRing = 32;     // ring size (power of two, > K + 2)
     int K = 19;                          // odd; filter length 2K+1
-    float h[kMaxK + 1] {};               // h[i] = coefficient hh[2i], i = 0..K
-    float centre = 0.5f;
-    float xs[kMaxK + 2] {};              // input history for the up stage (newest first)
-    float ev[kMaxK + 2] {}, od[kMaxK + 2] {};
+    float h[kTaps] {};                   // h[i] = coefficient hh[2i], i = 0..K
+    // histories are kept in "doubled" ring buffers so the newest kTaps samples are always contiguous (newest first)
+    float xs[2 * kRing] {}, ev[2 * kRing] {}, od[2 * kRing] {};
+    int px = 0, pe = 0, po = 0;
 
     void design (int k, float beta)
     {
         K = k;
+        std::fill (std::begin (h), std::end (h), 0.0f);
         auto bessel0 = [] (double x) { double s = 1, t = 1; for (int i = 1; i < 30; ++i) { t *= (x / (2.0 * i)) * (x / (2.0 * i)); s += t; } return s; };
         for (int i = 0; i <= K; ++i)
         {
@@ -913,32 +949,43 @@ struct HalfBand
         }
         reset();
     }
-    void reset() { std::fill (std::begin (xs), std::end (xs), 0.0f); std::fill (std::begin (ev), std::end (ev), 0.0f); std::fill (std::begin (od), std::end (od), 0.0f); }
+    void reset()
+    {
+        std::fill (std::begin (xs), std::end (xs), 0.0f);
+        std::fill (std::begin (ev), std::end (ev), 0.0f);
+        std::fill (std::begin (od), std::end (od), 0.0f);
+        px = pe = po = 0;
+    }
+    static inline void push (float* buf, int& p, float v)
+    {
+        p = (p - 1) & (kRing - 1);
+        buf[p] = v;
+        buf[p + kRing] = v;
+    }
+    inline float dot (const float* x) const
+    {
+        float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        for (int i = 0; i < kTaps; i += 4)
+        {
+            s0 += h[i] * x[i];
+            s1 += h[i + 1] * x[i + 1];
+            s2 += h[i + 2] * x[i + 2];
+            s3 += h[i + 3] * x[i + 3];
+        }
+        return (s0 + s1) + (s2 + s3);
+    }
 
     inline void up (float x, float& o0, float& o1)
     {
-        for (int i = K + 1; i > 0; --i)
-            xs[i] = xs[i - 1];
-        xs[0] = x;
-        float s = 0.0f;
-        for (int i = 0; i <= K; ++i)
-            s += h[i] * xs[i];
-        o0 = 2.0f * s;
-        o1 = xs[(K - 1) / 2];
+        push (xs, px, x);
+        o0 = 2.0f * dot (xs + px);
+        o1 = xs[px + (K - 1) / 2];
     }
     inline float down (float a, float b)       // a = even-phase sample, b = odd-phase sample
     {
-        for (int i = K + 1; i > 0; --i)
-        {
-            ev[i] = ev[i - 1];
-            od[i] = od[i - 1];
-        }
-        ev[0] = a;
-        od[0] = b;
-        float s = 0.0f;
-        for (int i = 0; i <= K; ++i)
-            s += h[i] * ev[i];
-        return s + 0.5f * od[(K + 1) / 2];
+        push (ev, pe, a);
+        push (od, po, b);
+        return dot (ev + pe) + 0.5f * od[po + (K + 1) / 2];
     }
 };
 
@@ -975,15 +1022,16 @@ public:
             case 0:     // soft -> hard clip: generalised algebraic sigmoid
             {
                 const float nn = 1.6f + ch * 7.0f;
-                const float a = std::fabs (x + bias * 0.3f);
-                const float y = (x + bias * 0.3f) / std::pow (1.0f + std::pow (a, nn), 1.0f / nn);
-                return y;
+                const float xb = std::max (-64.0f, std::min (64.0f, x + bias * 0.3f));
+                const float a = std::max (1.0e-9f, std::fabs (xb));
+                const float t = fastExp2 (nn * fastLog2 (a));                      // a^n
+                return xb * fastExp2 (-fastLog2 (1.0f + t) / nn);                  // xb / (1 + a^n)^(1/n)
             }
             case 1:     // tube-ish: asymmetric knees, plenty of even harmonics
             {
                 const float v = x + bias * 0.5f;
                 const float k = 1.0f + 1.5f * ch;
-                return v >= 0.0f ? std::tanh (v) : std::tanh (v * k) / k;
+                return v >= 0.0f ? fastTanh (v) : fastTanh (v * k) / k;
             }
             case 2:     // sine wavefolder
             {
@@ -994,7 +1042,7 @@ public:
             {
                 const float v = x + bias * 0.5f;
                 const float s = 1.0f - 0.45f * ch;
-                const float y = v >= 0.0f ? 1.0f - std::exp (-v) : -(1.0f - std::exp (v * s)) * (1.0f / s) * 0.7f;
+                const float y = v >= 0.0f ? 1.0f - fastExp (-v) : -(1.0f - fastExp (v * s)) * (1.0f / s) * 0.7f;
                 return y * 1.2f;
             }
         }
@@ -1008,8 +1056,20 @@ public:
         const float bias = std::max (-1.0f, std::min (1.0f, p[2]));
         const float cLow = coefLP (p[3], sr);
         const float outG = std::pow (10.0f, std::max (-24.0f, std::min (12.0f, p[5])) / 20.0f);
-        const int os = std::max (0, std::min (2, (int) std::lround (p[6])));
+        const int os = std::max (0, std::min (2, iround (p[6])));
         const float dcCoef = coefLP (8.0f, sr);
+        if (mode == 0 && (tabCh != ch || tabBias != bias))
+            buildTable (ch, bias);
+        auto sh = [&] (float v)
+        {
+            if (mode != 0)
+                return shaper (v, mode, ch, bias);
+            float u = (v + kTabRange) * (((float) kTabN - 1.0f) / (2.0f * kTabRange));
+            u = std::max (0.0f, std::min ((float) kTabN - 1.001f, u));
+            const int i = (int) u;
+            const float f = u - (float) i;
+            return tab[i] + (tab[i + 1] - tab[i]) * f;
+        };
         const float* in[2] = { inL, inR };
         float* out[2] = { wetL, wetR };
         for (int c = 0; c < 2; ++c)
@@ -1025,12 +1085,12 @@ public:
                 x = (x - hp[c]) * drive;
                 float y;
                 if (os == 0)
-                    y = shaper (x, mode, ch, bias);
+                    y = sh (x);
                 else if (os == 1)
                 {
                     float a, b;
                     s1[c].up (x, a, b);
-                    y = s1[c].down (shaper (a, mode, ch, bias), shaper (b, mode, ch, bias));
+                    y = s1[c].down (sh (a), sh (b));
                 }
                 else
                 {
@@ -1039,8 +1099,8 @@ public:
                     float a0, a1, b0, b1;
                     s2[c].up (a, a0, a1);
                     s2[c].up (b, b0, b1);
-                    const float ya = s2[c].down (shaper (a0, mode, ch, bias), shaper (a1, mode, ch, bias));
-                    const float yb = s2[c].down (shaper (b0, mode, ch, bias), shaper (b1, mode, ch, bias));
+                    const float ya = s2[c].down (sh (a0), sh (a1));
+                    const float yb = s2[c].down (sh (b0), sh (b1));
                     y = s1[c].down (ya, yb);
                 }
                 float l1, h1, l2, h2;
@@ -1053,6 +1113,18 @@ public:
     }
 
 private:
+    // The soft/hard sigmoid is the most expensive shaper, so it is tabulated (rebuilt only when Character / Bias change).
+    static constexpr int kTabN = 4097;
+    static constexpr float kTabRange = 16.0f;
+    std::vector<float> tab = std::vector<float> (kTabN, 0.0f);
+    float tabCh = -1.0f, tabBias = -9.0f;
+    void buildTable (float ch, float bias)
+    {
+        for (int i = 0; i < kTabN; ++i)
+            tab[(size_t) i] = shaper (-kTabRange + 2.0f * kTabRange * (float) i / (float) (kTabN - 1), 0, ch, bias);
+        tabCh = ch;
+        tabBias = bias;
+    }
     double sr = 48000.0;
     HalfBand s1[2], s2[2];
     Svf tone[2], tone2[2];
@@ -1300,9 +1372,9 @@ public:
                   double beat0, double bpm)
     {
         static const double beats[11] = { 0.0, 8.0, 4.0, 2.0, 1.0, 0.6666667, 0.5, 0.3333333, 0.25, 0.1666667, 0.125 };
-        const int sy = std::max (0, std::min (10, (int) std::lround (p[0])));
+        const int sy = std::max (0, std::min (10, iround (p[0])));
         const float depth = std::max (0.0f, std::min (1.0f, p[2]));
-        const int shape = std::max (0, std::min (4, (int) std::lround (p[3])));
+        const int shape = std::max (0, std::min (4, iround (p[3])));
         const float smooth = std::max (0.0f, std::min (1.0f, p[4]));
         const double stPh = (double) std::max (0.0f, std::min (1.0f, p[5])) * 0.5;
         const float cSplit = coefLP (p[6], sr);
@@ -1398,13 +1470,13 @@ public:
     {
         static const double stepBeats[4] = { 1.0, 0.5, 0.25, 0.125 };
         static const int reps[6] = { 1, 2, 3, 4, 6, 8 };
-        const unsigned mask = patternMask ((int) std::lround (p[0]));
-        const double sb = stepBeats[std::max (0, std::min (3, (int) std::lround (p[1])))];
+        const unsigned mask = patternMask (iround (p[0]));
+        const double sb = stepBeats[std::max (0, std::min (3, iround (p[1])))];
         const float gate = std::max (0.05f, std::min (1.0f, p[2]));
         const float smooth = std::max (0.2f, std::min (30.0f, p[3]));
         const float swing = std::max (0.0f, std::min (0.5f, p[4]));
         const float prob = std::max (0.0f, std::min (1.0f, p[5]));
-        const int rep = reps[std::max (0, std::min (5, (int) std::lround (p[6])))];
+        const int rep = reps[std::max (0, std::min (5, iround (p[6])))];
         const float depth = std::max (0.0f, std::min (1.0f, p[7]));
         mode = std::max (0, std::min (2, mode));
         const double bpmSec = bpm / 60.0;
@@ -1567,9 +1639,9 @@ public:
         const bool freeze = p[10] > 0.5f;
         const float cTone = coefLP (p[12], sr);
         const float space = std::max (0.0f, std::min (1.0f, p[13]));
-        const int snap = std::max (0, std::min (5, (int) std::lround (p[14])));
+        const int snap = std::max (0, std::min (5, iround (p[14])));
         static const double stepB[5] = { 0.25, 0.5, 1.0, 2.0, 4.0 };
-        const double stepBeats = stepB[std::max (0, std::min (4, (int) std::lround (p[15])))];
+        const double stepBeats = stepB[std::max (0, std::min (4, iround (p[15])))];
         const double maxD = std::min (bufN, (double) buf[0].mask - 16.0);
         const double bpmSec = bpm / 60.0;
         const double stepSamples = stepBeats / bpmSec * sr;
@@ -1621,7 +1693,7 @@ public:
                         else
                         {
                             // density sets how often the loop is refreshed: every 8 steps (0) .. every step (1)
-                            const int every = std::max (1, (int) std::lround (std::pow (8.0, 1.0 - (double) dens)));
+                            const int every = std::max (1, iround (std::pow (8.0, 1.0 - (double) dens)));
                             if (++stepCount >= every || ! loopOn)
                             {
                                 stepCount = 0;
@@ -1919,7 +1991,7 @@ public:
     void prepare (double sampleRate)
     {
         sr = sampleRate;
-        look = std::max (16, std::min (kLook, (int) std::lround (0.006 * sr)));
+        look = std::max (16, std::min (kLook, iround (0.006 * sr)));
         reset();
     }
     int latency() const { return look; }

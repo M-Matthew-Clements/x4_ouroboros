@@ -35,6 +35,12 @@ target_compile_definitions(x4_ouroboros PUBLIC
   JUCE_USE_CURL=0
   JUCE_VST3_CAN_REPLACE_VST2=0)
 
+# Speed: AVX2 code generation (Surface Go 2's Core m3 supports it) and link-time optimisation.
+option(X4_AVX2 "Compile with /arch:AVX2 on MSVC" ON)
+if(MSVC AND X4_AVX2)
+  target_compile_options(x4_ouroboros PRIVATE /arch:AVX2)
+endif()
+
 target_link_libraries(x4_ouroboros
   PRIVATE
     juce::juce_audio_utils
@@ -43,4 +49,5 @@ target_link_libraries(x4_ouroboros
     signalsmith-stretch
   PUBLIC
     juce::juce_recommended_config_flags
+    juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)

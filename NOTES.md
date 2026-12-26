@@ -39,7 +39,8 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - [x] Stage 4c: per-scene LFO (LFO tab on the track editor), tremolo / auto-pan / harmonic tremolo, slicer (gate/stutter/reverse), granular (cloud/scan/reverse)
 - [x] Stage 4d: master EQ, compressor, limiter. Controls live on the FX BUSES page (a "MASTER" section), NOT on the tracks page.
 - [x] Stage 5a: resample + WAV export
-- [ ] Stage 5b: VST3 host tempo sync / transport, CPU polish
+- [x] Stage 5b-1: CPU polish + display fix
+- [ ] Stage 5b-2: VST3 host tempo sync / transport
 - [ ] Stage 4: FX, simplest first (filter, EQ, drive, tremolo), then delay,
       chorus, reverb, lo-fi, granular
 - [ ] Stage 5: touch-friendly UI polish, state save/load, VST3 testing in a DAW
@@ -175,4 +176,13 @@ Push to GitHub -> Actions builds on Windows -> download artifact
   (bars set, region reset, free play, loop on) and its path points at the WAV, so it reloads with the project.
 - Recorder is in PluginProcessor (startResample / cancelResample / pollResample; buffers swapped in under dataLock; audio thread writes only in state 2).
 - Master limiter sample counter is now 64-bit.
-- Next: 5b = VST3 host tempo/transport sync, CPU polish.
+- Next: 5b-2 (VST3 tempo sync).
+
+## Stage 5b-1 (CPU polish, value display)
+- Display fix: Hz parameters below 1 kHz were shown as whole Hz, so slow rates (0.05-5 Hz) looked stuck. Now 2 decimals under 10 Hz, 1 under 100 Hz.
+- Time-stretch uses Signalsmith's "cheaper" preset (100 ms block, 40 ms hop, work split across audio blocks): ~45 % less CPU and no per-hop CPU spikes.
+- Soft distortion shaper is tabulated (rebuilt only when Character/Bias change); halfband oversampling filters use ring buffers + 4-way sums;
+  fast exp/log/tanh helpers (fastExp2, fastLog2, fastTanh, iround) replace libm calls in the audio path.
+- CMake: /arch:AVX2 on MSVC (option X4_AVX2, turn OFF if a build must run on pre-2013 CPUs) and link-time optimisation (juce_recommended_lto_flags).
+- Profile harness: PROFILE=1 ./x4test prints % of one core for 4 tracks + each effect (headless test in /home/claude/test).
+- Reference numbers (Linux desktop core, 48k/256): 4 tracks looping ~1.7 %, +time-stretch ~4 %, reverb ~0.6-1.1 %, 4x soft distortion ~0.6 %, chorus ensemble ~1.3 %.

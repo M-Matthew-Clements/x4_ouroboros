@@ -136,7 +136,7 @@ void X4Processor::prepareToPlay (double sampleRate, int)
         v.flt.reset();
         for (auto& s : v.shots) s.active = false;
         v.scGain = 1.0f;
-        v.stretch.presetDefault (2, (float) sampleRate);
+        v.stretch.presetCheaper (2, (float) sampleRate);
         v.rs0.assign ((size_t) v.stretch.outputSeekLength (4.0f) + 16, 0.0f);
         v.rs1.assign (v.rs0.size(), 0.0f);
         // Warm-up so the library allocates its internal buffers now, not on the audio thread.
