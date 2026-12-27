@@ -206,3 +206,11 @@ Push to GitHub -> Actions builds on Windows -> download artifact
   - Chorus: Hall with deep, faster modulation of the delay lines.
 - Distinct-feeling to check by ear: tape wow amount (about +/-0.2 %), BBD hiss level, primitive brightness. All are easy constants in Fx.h.
 - Tests: /home/claude/fxtest6.cpp (new delay and reverb modes), existing fxtests and the headless harness still pass.
+
+## Stage 5d (feedback round, UI polish)
+- Two-state options (Freeze, Hold, EQ / Compressor / Limiter on-off) are now toggle buttons (ToggleCombo: a 2-item ComboBox that flips on one tap and draws as a lit button). Combos with more items are unchanged.
+- Trim button (track editor, top right of the waveform row): crops the scene's sample to the region between the start / end handles, frees the memory, resets the handles, re-estimates bars,
+  and saves the cropped audio as Documents\x4_ouroboros\<name>_trim_<time>.wav so the project reloads the cropped version. The original file is never touched. Refuses when the region is the whole sample.
+- Slider handles are bigger (radius up to 12 px) for touch.
+- 12-bit delay made more distinct: 8192-word memory (sample rate starts falling from ~170 ms), looser converter filters so aliasing and images leak through.
+- Non-linear reverb made more distinct: the gate now fires on each new hit (onset detector) instead of whenever the input is loud, gate length = Decay / 8 (50-600 ms), louder, quicker close.

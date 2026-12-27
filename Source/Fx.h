@@ -377,8 +377,8 @@ public:
                     if (mode == 4)
                         bwHz = std::min (std::max (4096.0f / (2.0f * secs) * 0.34f, 1400.0f), 11000.0f);   // clock = stages / (2 * delay); bandwidth ~ a third of it
                     else
-                        bwHz = std::min (0.45f * (float) sr, 0.45f * std::min ((float) sr, 16384.0f / secs));       // fixed memory -> sample rate falls with time
-                    rEff = std::min ((float) sr, 16384.0f / secs);
+                        bwHz = std::min (0.45f * (float) sr, 0.62f * std::min ((float) sr, 8192.0f / secs));        // loose converter filters: images and aliasing leak through
+                    rEff = std::min ((float) sr, 8192.0f / secs);                                                    // fixed 8192-word memory -> sample rate falls from ~170 ms
                     for (int c = 0; c < 2; ++c)
                     {
                         bIn[c].setup (bwHz, 0.707f, sr);
@@ -538,7 +538,7 @@ private:
 //   1 Hall  : 16-line feedback delay network, long lines, Householder mixing, modulated, two-band damping
 //   2 Room  : the same network with short lines plus a set of early reflections
 //   3 Bloom : Hall with a regenerating diffuser in front, so the tail swells after each onset
-//   4 Non-linear : dense room tail cut off by a gate that opens on each hit. Decay = gate length (about a quarter of it), Bloom/gate fade = how softly it closes
+//   4 Non-linear : dense room tail cut off by a gate that opens on each hit. Decay = gate length (about an eighth of it, 50-600 ms), re-triggered on each new hit. Bloom/gate fade = how softly it closes
 //   5 Primitive  : late-70s Schroeder reverb (4 combs + 2 all-passes) through 12-bit converters at ~16 kHz: grainy, metallic, dark
 //   6 Chorus     : Hall with deep, fast modulation of every delay line, for a thick shimmering tail (BAM-style "chorus" algorithm)
 class ReverbFx
@@ -600,8 +600,8 @@ public:
         for (int c = 0; c < 2; ++c) { paL[c].clear(); paR[c].clear(); }
         pAcc = 0.0;
         pHold[0] = pHold[1] = pLpIn[0] = pLpIn[1] = pOut[0] = pOut[1] = 0.0f;
-        gateTimer = 0;
-        gateGain = 0.0f;
+        gateTimer = gateRefr = 0;
+        gateGain = fastEnv = slowEnv = 0.0f;
         lfo1 = lfo2 = 0.0;
         sizeCur = -1.0f;
         gCurL = gCurR = -1.0f;
@@ -678,19 +678,26 @@ public:
             else
                 fdnStep (xl, xr, oL, oR, m, rtE, diff, aDamp, lowAmt, aLowBand, mrateE, mdepthE, freeze, bloom);
 
-            if (um == 4)                                                   // gate: opens on a hit, holds, then closes
+            if (um == 4)                                                   // gate: opens on each new hit, holds, then closes
             {
                 const float peak = std::max (std::fabs (inL[i]), std::fabs (inR[i]));
-                if (peak > 0.03f)
-                    gateTimer = std::max (2, (int) (std::min (1.2f, std::max (0.04f, rt60 * 0.25f)) * (float) sr));
-                else if (gateTimer > 0)
+                fastEnv = peak > fastEnv ? peak : fastEnv * 0.9948f;
+                slowEnv += (peak - slowEnv) * (peak > slowEnv ? 0.0008f : 0.00008f);
+                if (gateRefr > 0)
+                    --gateRefr;
+                if (fastEnv > 0.0015f && fastEnv > 2.0f * slowEnv && gateRefr <= 0)       // onset: much louder than the recent average
+                {
+                    gateTimer = std::max (2, (int) (std::min (0.6f, std::max (0.05f, rt60 * 0.12f)) * (float) sr));
+                    gateRefr = (int) (0.05f * (float) sr);
+                }
+                if (gateTimer > 0)
                     --gateTimer;
                 const float tgt = gateTimer > 0 ? 1.0f : 0.0f;
-                const float relS = (0.004f + 0.2f * bloom) * (float) sr;
-                const float kG = tgt > gateGain ? 1.0f - std::exp (-1.0f / (0.001f * (float) sr)) : 1.0f - std::exp (-1.0f / relS);
+                const float relS = (0.004f + 0.12f * bloom) * (float) sr;
+                const float kG = tgt > gateGain ? 1.0f - std::exp (-1.0f / (0.0008f * (float) sr)) : 1.0f - std::exp (-1.0f / relS);
                 gateGain += (tgt - gateGain) * kG;
-                oL *= gateGain;
-                oR *= gateGain;
+                oL *= gateGain * 1.5f;
+                oR *= gateGain * 1.5f;
             }
 
             const float mid = 0.5f * (oL + oR), side = 0.5f * (oL - oR) * width;
@@ -955,8 +962,8 @@ private:
     Line cbL[4], cbR[4], paL[2], paR[2];
     float cbLp[2][4] = {}, pHold[2] = { 0, 0 }, pLpIn[2] = { 0, 0 }, pOut[2] = { 0, 0 };
     double pAcc = 0.0;
-    int gateTimer = 0;
-    float gateGain = 0.0f;
+    int gateTimer = 0, gateRefr = 0;
+    float gateGain = 0.0f, fastEnv = 0.0f, slowEnv = 0.0f;
     // shared
     Line preL, preR;
     float hpZ[2] = { 0, 0 }, lpZ[2] = { 0, 0 };

@@ -172,6 +172,7 @@ public:
     int  targetScene (int t) const;            // scene being edited / about to play
     void loadSceneAsync (int t, int k, const juce::File& file, bool guessBars = true);
     void clearScene (int t, int k);
+    void trimScene (int t, int k);             // crop the sample to the start/end region (saved as a new WAV so it reloads)
     void copyScene (int t, int k);
     void pasteScene (int t, int k);
     bool clipboardFilled() const { return clipValid; }

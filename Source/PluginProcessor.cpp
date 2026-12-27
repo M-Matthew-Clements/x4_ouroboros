@@ -477,6 +477,98 @@ void X4Processor::clearScene (int t, int k)
     sc.path = {};
 }
 
+void X4Processor::trimScene (int t, int k)
+{
+    auto& sc = tracks[t].scenes[k];
+    auto src = sc.data;
+    if (src == nullptr)
+    {
+        statusMessage = "Nothing to trim: this scene is empty";
+        return;
+    }
+    const int total = src->buf.getNumSamples();
+    const int a = juce::jlimit (0, total - 2, (int) std::floor ((double) sc.start.load() * total));
+    const int b = juce::jlimit (a + 1, total, (int) std::ceil ((double) sc.end.load() * total));
+    if (b - a >= total - 1)
+    {
+        statusMessage = "Move the start / end handles in first, then press Trim";
+        return;
+    }
+    const int len = b - a;
+    auto sd = std::make_shared<SampleData>();
+    sd->rate = src->rate;
+    sd->buf.setSize (src->buf.getNumChannels(), len);
+    for (int c = 0; c < src->buf.getNumChannels(); ++c)
+        sd->buf.copyFrom (c, 0, src->buf, c, a, len);
+    {
+        const int bins = 1000;
+        sd->peaks.assign ((size_t) bins * 2, 0.0f);
+        for (int kbin = 0; kbin < bins; ++kbin)
+        {
+            const int s0 = (int) ((juce::int64) len * kbin / bins), s1 = juce::jmax (s0 + 1, (int) ((juce::int64) len * (kbin + 1) / bins));
+            float mn = 1.0f, mx = -1.0f;
+            for (int i = s0; i < s1 && i < len; ++i)
+            {
+                float s = 0.0f;
+                for (int c = 0; c < sd->buf.getNumChannels(); ++c)
+                    s += sd->buf.getSample (c, i);
+                s /= (float) sd->buf.getNumChannels();
+                mn = juce::jmin (mn, s);
+                mx = juce::jmax (mx, s);
+            }
+            sd->peaks[(size_t) kbin * 2] = mn;
+            sd->peaks[(size_t) kbin * 2 + 1] = mx;
+        }
+    }
+
+    // save the cropped audio so the project can reload it
+    auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("x4_ouroboros");
+    dir.createDirectory();
+    const juce::String base = sc.name.isNotEmpty() ? sc.name : juce::String ("sample");
+    auto file = dir.getChildFile (base.removeCharacters ("\\/:*?\"<>|") + "_trim_" + juce::Time::getCurrentTime().formatted ("%H%M%S") + ".wav");
+    bool wrote = false;
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::FileOutputStream> os (file.createOutputStream());
+        if (os != nullptr)
+        {
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), src->rate, (unsigned) sd->buf.getNumChannels(), 24, {}, 0));
+            if (w != nullptr)
+            {
+                os.release();
+                wrote = w->writeFromAudioSampleBuffer (sd->buf, 0, len);
+            }
+        }
+    }
+
+    std::shared_ptr<SampleData> oldData;
+    {
+        const juce::ScopedLock sl (dataLock);
+        oldData = std::move (sc.data);
+        sc.data = sd;
+        sc.gen++;
+    }
+    bytesUsed = uniqueBytes();
+    sc.start = 0.0f;
+    sc.end = 1.0f;
+    if (wrote)
+    {
+        sc.path = file.getFullPathName();
+        sc.name = file.getFileNameWithoutExtension();
+    }
+    const double barSec = 240.0 / (double) bpmNow();
+    const double est = ((double) len / sd->rate) / barSec;
+    int best = 1;
+    double bestDist = 1.0e9;
+    for (int bb : { 1, 2, 4, 8, 16 })
+    {
+        const double d = std::abs (std::log2 (est / (double) bb));
+        if (d < bestDist) { bestDist = d; best = bb; }
+    }
+    sc.bars = best;
+    statusMessage = "Trimmed to " + juce::String ((double) len / sd->rate, 2) + " s" + (wrote ? " (saved " + file.getFileName() + ")" : " (could not save a WAV: this trim will not reload with the project)");
+}
+
 void X4Processor::copyScene (int t, int k)
 {
     const auto& src = tracks[t].scenes[k];

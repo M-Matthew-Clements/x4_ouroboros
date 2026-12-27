@@ -394,6 +394,9 @@ TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p), envView (p), lfo
     regionLabel.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
     addAndMakeVisible (title);
     addAndMakeVisible (regionLabel);
+    addAndMakeVisible (trimBtn);
+    trimBtn.setTooltip ("Crop the sample to the region between the two handles (frees memory). The cropped audio is saved as a new WAV in Documents/x4_ouroboros.");
+    trimBtn.onClick = [this] { proc.trimScene (trk(), proc.targetScene (trk())); };
 
     static const char* pageNames[4] = { "Sound", "Sidechain", "Sends", "LFO" };
     for (int i = 0; i < 4; ++i)
@@ -653,7 +656,9 @@ void TrackEditor::resized()
     auto r = getLocalBounds().reduced (12, 8);
 
     auto row = r.removeFromTop (24);
-    regionLabel.setBounds (row.removeFromRight (300));
+    trimBtn.setBounds (row.removeFromRight (62).reduced (0, 0));
+    row.removeFromRight (6);
+    regionLabel.setBounds (row.removeFromRight (290));
     title.setBounds (row.removeFromLeft (210));
     pageBtn[0].setBounds (row.removeFromLeft (76).reduced (2, 0));
     pageBtn[1].setBounds (row.removeFromLeft (98).reduced (2, 0));

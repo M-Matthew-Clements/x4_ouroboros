@@ -9,6 +9,54 @@ struct X4LookAndFeel : public juce::LookAndFeel_V4
     static inline const juce::Colour accent { 0xffff6a13 };
     static inline const juce::Colour card   { 0xff1f2328 };
     static inline const juce::Colour bg     { 0xff15171a };
+    int getSliderThumbRadius (juce::Slider& s) override
+    {
+        return juce::jmax (8, juce::jmin (12, (s.isHorizontal() ? s.getHeight() : s.getWidth()) / 2 - 1));   // bigger grab handle for touch
+    }
+};
+
+// A two-item combo box (Off / On, Off / Freeze ...) that behaves and looks like a toggle button: one tap flips it.
+// Combos with more items behave as usual, so it can be used anywhere a ComboBox is.
+class ToggleCombo : public juce::ComboBox
+{
+public:
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (getNumItems() == 2) { setSelectedId (getSelectedId() == 2 ? 1 : 2, juce::sendNotificationAsync); return; }
+        juce::ComboBox::mouseDown (e);
+    }
+    void mouseUp (const juce::MouseEvent& e) override { if (getNumItems() != 2) juce::ComboBox::mouseUp (e); }
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (getNumItems() == 2 && (k == juce::KeyPress::spaceKey || k == juce::KeyPress::returnKey))
+        {
+            setSelectedId (getSelectedId() == 2 ? 1 : 2, juce::sendNotificationAsync);
+            return true;
+        }
+        return juce::ComboBox::keyPressed (k);
+    }
+    void paint (juce::Graphics& g) override
+    {
+        const bool two = getNumItems() == 2;
+        if (two != hidingText)                                   // the combo's own text label is hidden while we draw the button text
+        {
+            hidingText = two;
+            if (two) setColour (juce::ComboBox::textColourId, juce::Colours::transparentBlack);
+            else     removeColour (juce::ComboBox::textColourId);
+        }
+        if (! two) { juce::ComboBox::paint (g); return; }
+        const bool on = getSelectedId() == 2;
+        auto r = getLocalBounds().toFloat().reduced (1.0f);
+        g.setColour (on ? X4LookAndFeel::accent : juce::Colour (0xff2c323a));
+        g.fillRoundedRectangle (r, 6.0f);
+        g.setColour (on ? juce::Colours::transparentBlack : juce::Colour (0xff4a525c));
+        g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        g.setColour (on ? juce::Colours::black : juce::Colour (0xffb8bec6));
+        g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+        g.drawText (getText(), getLocalBounds(), juce::Justification::centred);
+    }
+private:
+    bool hidingText = false;
 };
 
 // Pushes engine values into combo boxes only when the engine value itself changed.
@@ -143,6 +191,7 @@ private:
     WaveformView wave;
     EnvView envView;
     juce::Label title, regionLabel, fitLabel;
+    juce::TextButton trimBtn { "Trim" };
     void setPage (int p);
     struct ScRefs
     {
@@ -188,7 +237,8 @@ private:
     struct SlotUI
     {
         juce::Label title;
-        juce::ComboBox type, mode, sel[fx::kMaxParams];
+        juce::ComboBox type, mode;
+        ToggleCombo sel[fx::kMaxParams];
         Knob mix, par[fx::kMaxParams];
         int shownType = -1, shownBus = -1;
     };
@@ -203,7 +253,7 @@ private:
     Knob ret, lim;
     // master section widgets (shown when the MASTER tab is selected)
     Knob mk[fx::kMasterParams];
-    juce::ComboBox msel[fx::kMasterParams];
+    ToggleCombo msel[fx::kMasterParams];
     juce::Label mTitle[3];
     ReductionMeter grComp, grLim;
     juce::Rectangle<int> masterArea[3];
