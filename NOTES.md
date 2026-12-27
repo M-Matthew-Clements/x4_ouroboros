@@ -214,3 +214,12 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - Slider handles are bigger (radius up to 12 px) for touch.
 - 12-bit delay made more distinct: 8192-word memory (sample rate starts falling from ~170 ms), looser converter filters so aliasing and images leak through.
 - Non-linear reverb made more distinct: the gate now fires on each new hit (onset detector) instead of whenever the input is loud, gate length = Decay / 8 (50-600 ms), louder, quicker close.
+
+## Stage 6a (master inserts, grit)
+- FX BUSES page: new INSERTS tab (between BUS D and MASTER). Two effects in series on the whole mix, placed after the master gain and BEFORE the master EQ / compressor / limiter.
+  Each insert has ON (latched) and HIT (heard only while held: SP-404 style). The wet amount ramps over a chunk, so no clicks; tails are cut when it drops out.
+  Mix is the dry/wet balance (defaults 50 % for delay, reverb, chorus and granular, 100 % otherwise). An insert that is off sleeps (no CPU) and starts fresh when switched on.
+  Same effects, modes and parameters as the buses. Stored in the project (buses[kBuses] as an extra <Bus i="4">, with the ON states).
+- Bug fixed: projects saved with effect modes above 3 (new delay and reverb modes) were clamped to 3 on reload. Limit is now 9.
+- Delay got a 16th parameter, Grit (12-bit mode only): bit depth falls from 12 towards ~7.5, converter noise is added, and the sample rate drops. Default 35 %.
+- Idea list: MIDI-map the HIT buttons to Starry Pad pads, effect presets / project files.

@@ -107,6 +107,8 @@ struct FxBus
     std::atomic<int> scKey { -1 }, scMode { 0 };
     std::atomic<float> scTh { 0.35f }, scAm { 0.8f }, scAt { 0.1f }, scRl { 0.35f }, scHd { 0.0f };
     std::atomic<float> scReduction { 1.0f };
+    std::atomic<bool> on[2], hit[2];             // master inserts only: switched on / held down (momentary)
+    FxBus() { for (auto& a : on) a = false; for (auto& a : hit) a = false; }
 };
 
 struct Track
@@ -219,7 +221,7 @@ public:
     std::atomic<juce::uint32> lastMsgSeq { 0 }, pkInfoSeq { 0 };
 
     Track tracks[kTracks];
-    FxBus buses[kBuses];
+    FxBus buses[kBuses + 1];                  // 0..3 = send buses, [kBuses] = the two master inserts (not a send bus)
     // master section (stage 4d): EQ, compressor, limiter; values in real units, defaults from fx::masterDefs()
     std::atomic<float> mst[fx::kMasterParams];
     std::atomic<float> mstGrComp { 0.0f }, mstGrLim { 0.0f };       // gain reduction in dB (<= 0) for the UI
@@ -338,7 +340,11 @@ private:
         bool scOpen = false;
         int scSince = 1000000;
     };
-    BusState busState[kBuses];
+    BusState busState[kBuses + 1];
+    float insMix[2] = { 0.0f, 0.0f };
+    double blockBeat0 = 0.0;
+    void renderInserts (float* L, float* R, int total);
+    static void runFx (fx::Instance&, int type, const float* i0, const float* i1, float* w0, float* w1, int n, int mode, const float* pv, double beat0, double bpm);
     void renderBuses (float* L, float* R, int n, const float* keyPk);
     juce::SmoothedValue<float> masterGain;
     fx::MasterChain masterChain;

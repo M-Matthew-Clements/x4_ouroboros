@@ -1013,9 +1013,9 @@ void LfoView::paint (juce::Graphics& g)
 
 FxPage::FxPage (X4Processor& p) : proc (p)
 {
-    for (int b = 0; b <= kBuses; ++b)
+    for (int b = 0; b <= kBuses + 1; ++b)
     {
-        busBtn[b].setButtonText (b == kBuses ? juce::String ("MASTER") : "BUS " + busName (b));
+        busBtn[b].setButtonText (b == kBuses + 1 ? juce::String ("MASTER") : b == kBuses ? juce::String ("INSERTS") : "BUS " + busName (b));
         busBtn[b].setClickingTogglesState (false);
         busBtn[b].onClick = [this, b] { bus = b; };
         addAndMakeVisible (busBtn[b]);
@@ -1047,6 +1047,14 @@ FxPage::FxPage (X4Processor& p) : proc (p)
         u.mode.onChange = [this, s] { proc.buses[bus].slot[s].mode = juce::jmax (0, ui[s].mode.getSelectedId() - 1); };
         addAndMakeVisible (u.type);
         addAndMakeVisible (u.mode);
+        onBtn[s].setButtonText ("ON");
+        onBtn[s].setClickingTogglesState (true);
+        onBtn[s].onClick = [this, s] { proc.buses[kBuses].on[s] = onBtn[s].getToggleState(); };
+        hitBtn[s].setButtonText ("HIT");
+        hitBtn[s].setTooltip ("Hold to hear this insert, let go to drop it (momentary)");
+        hitBtn[s].onStateChange = [this, s] { proc.buses[kBuses].hit[s] = hitBtn[s].isDown(); };
+        addChildComponent (onBtn[s]);
+        addChildComponent (hitBtn[s]);
         setupKnob (u.mix, "Mix", 0.0, 1.0, [this, s] (float v) { proc.buses[bus].slot[s].mix = v; });
         u.mix.s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + " %"; };
         u.mix.s.updateText();
@@ -1283,7 +1291,7 @@ void FxPage::paint (juce::Graphics& g)
     g.setColour (X4LookAndFeel::card);
     g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 8.0f);
     g.setColour (juce::Colour (0xff262b32));
-    if (bus == kBuses)
+    if (bus == kBuses + 1)
         for (int i = 0; i < 3; ++i)
             g.fillRoundedRectangle (masterArea[i].toFloat(), 6.0f);
     else
@@ -1301,6 +1309,13 @@ void FxPage::layoutSlot (int s, juce::Rectangle<int> area)
     head.removeFromLeft (8);
     u.mode.setBounds (head.removeFromLeft (150).reduced (0, 3));
     head.removeFromLeft (20);
+    if (bus == kBuses)
+    {
+        hitBtn[s].setBounds (head.removeFromRight (70).reduced (0, 2));
+        head.removeFromRight (6);
+        onBtn[s].setBounds (head.removeFromRight (60).reduced (0, 2));
+        head.removeFromRight (14);
+    }
     u.mix.l.setBounds (head.removeFromLeft (44));
     u.mix.s.setBounds (head.removeFromLeft (juce::jmin (330, head.getWidth())));
     r.removeFromTop (4);
@@ -1325,8 +1340,8 @@ void FxPage::resized()
 {
     auto r = getLocalBounds().reduced (10, 8);
     auto top = r.removeFromTop (36);
-    for (int b = 0; b <= kBuses; ++b)
-        busBtn[b].setBounds (top.removeFromLeft (b == kBuses ? 100 : 84).reduced (2, 1));
+    for (int b = 0; b <= kBuses + 1; ++b)
+        busBtn[b].setBounds (top.removeFromLeft (b >= kBuses ? 100 : 84).reduced (2, 1));
     top.removeFromLeft (24);
     ret.l.setBounds (top.removeFromLeft (60));
     ret.s.setBounds (top.removeFromLeft (230));
@@ -1334,7 +1349,7 @@ void FxPage::resized()
     lim.l.setBounds (top.removeFromLeft (60));
     lim.s.setBounds (top.removeFromLeft (230));
     r.removeFromTop (6);
-    if (bus == kBuses)
+    if (bus == kBuses + 1)
     {
         layoutMaster (r);
         return;
@@ -1349,16 +1364,42 @@ void FxPage::resized()
 
 void FxPage::refresh()
 {
-    for (int b = 0; b <= kBuses; ++b)
+    for (int b = 0; b <= kBuses + 1; ++b)
         busBtn[b].setToggleState (b == bus, juce::dontSendNotification);
-    const bool master = bus == kBuses;
-    if (master != masterShown)
+    const bool master = bus == kBuses + 1;
+    const bool ins = bus == kBuses;
+    if (master != masterShown || ins != insShown)
     {
         masterShown = master;
+        insShown = ins;
         setMasterVisible (master);
         resized();
         repaint();
     }
+    if (! master)
+    {
+        for (auto* k : { &ret, &lim })
+        {
+            k->l.setVisible (! ins);
+            k->s.setVisible (! ins);
+        }
+        for (int s = 0; s < 2; ++s)
+        {
+            onBtn[s].setVisible (ins);
+            hitBtn[s].setVisible (ins);
+            if (ins)
+                onBtn[s].setToggleState (proc.buses[kBuses].on[s].load(), juce::dontSendNotification);
+            const juce::String t = (ins ? "INSERT " : "EFFECT ") + juce::String (s + 1) + (s == 0 ? "  (feeds " + juce::String (ins ? "insert" : "effect") + " 2)" : "");
+            if (ui[s].title.getText() != t)
+                ui[s].title.setText (t, juce::dontSendNotification);
+        }
+    }
+    else
+        for (int s = 0; s < 2; ++s)
+        {
+            onBtn[s].setVisible (false);
+            hitBtn[s].setVisible (false);
+        }
     if (master)
     {
         refreshMaster();

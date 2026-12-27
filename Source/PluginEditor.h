@@ -249,7 +249,8 @@ private:
     X4Processor& proc;
     int bus = 0;
     ComboSync comboSync;
-    juce::TextButton busBtn[kBuses + 1];                 // buses A-D plus MASTER
+    juce::TextButton busBtn[kBuses + 2];                 // buses A-D, INSERTS (index kBuses), MASTER (index kBuses + 1)
+    juce::TextButton onBtn[2], hitBtn[2];                // master inserts: switch on / momentary hit
     Knob ret, lim;
     // master section widgets (shown when the MASTER tab is selected)
     Knob mk[fx::kMasterParams];
@@ -257,7 +258,7 @@ private:
     juce::Label mTitle[3];
     ReductionMeter grComp, grLim;
     juce::Rectangle<int> masterArea[3];
-    bool masterShown = false;
+    bool masterShown = false, insShown = false;
     void setMasterVisible (bool);
     void layoutMaster (juce::Rectangle<int> r);
     void refreshMaster();

@@ -695,6 +695,10 @@ void X4Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
                     }
                 }
     hostSynced = syncedNow;
+    {
+        const double barLenB = 240.0 / (double) bpmNow() * hostRate;
+        blockBeat0 = running.load() ? (double) (barCount - 1) * 4.0 + clockPos / barLenB * 4.0 : fxFreeBeat;
+    }
 
     const bool run = running.load();
     if (run && ! wasRunning)
@@ -773,6 +777,7 @@ void X4Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
             std::copy (L, L + total, masterTmp.begin());
             R2 = masterTmp.data();
         }
+        renderInserts (L, R2, total);
         float gc = 0.0f, gl = 0.0f;
         masterChain.process (L, R2, total, pv, gc, gl);
         mstGrComp = mstGrComp.load() * 0.8f + gc * 0.2f;
@@ -1382,6 +1387,86 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
     renderBuses (L, R, n, keyPk);
 }
 
+void X4Processor::runFx (fx::Instance& in, int type, const float* a0, const float* a1, float* w0, float* w1, int n, int mode,
+                         const float* pv, double beat0, double bpm)
+{
+    if (type == fx::Delay)
+        in.delay.process (a0, a1, w0, w1, n, mode, pv, bpm);
+    else if (type == fx::Reverb)
+        in.reverb.process (a0, a1, w0, w1, n, mode, pv);
+    else if (type == fx::Chorus)
+        in.chorus.process (a0, a1, w0, w1, n, mode, pv);
+    else if (type == fx::Distort)
+        in.dist.process (a0, a1, w0, w1, n, mode, pv);
+    else if (type == fx::Lofi)
+        in.lofi.process (a0, a1, w0, w1, n, mode, pv);
+    else if (type == fx::Tremolo)
+        in.trem.process (a0, a1, w0, w1, n, mode, pv, beat0, bpm);
+    else if (type == fx::Slicer)
+        in.slicer.process (a0, a1, w0, w1, n, mode, pv, beat0, bpm);
+    else if (type == fx::Granular)
+        in.gran.process (a0, a1, w0, w1, n, mode, pv, beat0, bpm);
+}
+
+// Master inserts: two effects in series on the whole mix, before the master EQ / compressor / limiter.
+// A slot is heard while it is switched ON or its HIT button is held; the wet amount ramps over each chunk so there are no clicks.
+void X4Processor::renderInserts (float* L, float* R, int total)
+{
+    FxBus& bus = buses[kBuses];
+    BusState& st = busState[kBuses];
+    const double bpm = (double) bpmNow();
+    double beat = blockBeat0;
+    float* w0 = fxTmp.getWritePointer (0);
+    float* w1 = fxTmp.getWritePointer (1);
+    for (int done = 0; done < total;)
+    {
+        const int n = juce::jmin (kChunk, total - done);
+        float* a0 = L + done;
+        float* a1 = R + done;
+        for (int s = 0; s < 2; ++s)
+        {
+            FxSlot& sl = bus.slot[s];
+            const int type = sl.type.load();
+            if (type != st.lastType[s])
+            {
+                st.inst[s].reset();
+                st.lastType[s] = type;
+                st.idle[s] = true;
+                insMix[s] = 0.0f;
+            }
+            if (type == fx::None)
+                continue;
+            const bool active = bus.on[s].load() || bus.hit[s].load();
+            const float target = active ? juce::jlimit (0.0f, 1.0f, sl.mix.load()) : 0.0f;
+            if (! active && insMix[s] < 1.0e-4f)
+            {
+                insMix[s] = 0.0f;
+                st.idle[s] = true;                              // asleep until it is switched on again
+                continue;
+            }
+            if (st.idle[s])
+            {
+                st.inst[s].reset();                             // a fresh start each time, like a momentary hit
+                st.idle[s] = false;
+            }
+            float pv[fx::kMaxParams];
+            for (int k = 0; k < fx::kMaxParams; ++k)
+                pv[k] = sl.p[k].load();
+            runFx (st.inst[s], type, a0, a1, w0, w1, n, sl.mode.load(), pv, beat, bpm);
+            const float m0 = insMix[s], step = (target - m0) / (float) n;
+            for (int i = 0; i < n; ++i)
+            {
+                const float m = m0 + step * (float) (i + 1);
+                a0[i] = a0[i] * (1.0f - m) + w0[i] * m;
+                a1[i] = a1[i] * (1.0f - m) + w1[i] * m;
+            }
+            insMix[s] = target;
+        }
+        done += n;
+        beat += (double) n * bpm / 60.0 / hostRate;
+    }
+}
+
 void X4Processor::renderBuses (float* L, float* R, int n, const float* keyPk)
 {
     const double bpm = (double) bpmNow();
@@ -1433,22 +1518,7 @@ void X4Processor::renderBuses (float* L, float* R, int n, const float* keyPk)
             for (int k = 0; k < fx::kMaxParams; ++k)
                 pv[k] = sl.p[k].load();
             const int mode = sl.mode.load();
-            if (type == fx::Delay)
-                st.inst[s].delay.process (a0, a1, w0, w1, n, mode, pv, bpm);
-            else if (type == fx::Reverb)
-                st.inst[s].reverb.process (a0, a1, w0, w1, n, mode, pv);
-            else if (type == fx::Chorus)
-                st.inst[s].chorus.process (a0, a1, w0, w1, n, mode, pv);
-            else if (type == fx::Distort)
-                st.inst[s].dist.process (a0, a1, w0, w1, n, mode, pv);
-            else if (type == fx::Lofi)
-                st.inst[s].lofi.process (a0, a1, w0, w1, n, mode, pv);
-            else if (type == fx::Tremolo)
-                st.inst[s].trem.process (a0, a1, w0, w1, n, mode, pv, beat0, bpm);
-            else if (type == fx::Slicer)
-                st.inst[s].slicer.process (a0, a1, w0, w1, n, mode, pv, beat0, bpm);
-            else if (type == fx::Granular)
-                st.inst[s].gran.process (a0, a1, w0, w1, n, mode, pv, beat0, bpm);
+            runFx (st.inst[s], type, a0, a1, w0, w1, n, mode, pv, beat0, bpm);
 
             const float mix = juce::jlimit (0.0f, 1.0f, sl.mix.load());
             float wp = 0.0f;
@@ -1535,7 +1605,7 @@ void X4Processor::setFxType (int b, int s, int type)
     for (int k = 0; k < fx::kMaxParams; ++k)
         sl.p[k] = k < d.numParams ? d.p[k].def : 0.0f;
     sl.mode = 0;
-    sl.mix = 1.0f;
+    sl.mix = (b == kBuses && (type == fx::Delay || type == fx::Reverb || type == fx::Chorus || type == fx::Granular)) ? 0.5f : 1.0f;
     sl.type = type;
 }
 
@@ -2187,7 +2257,7 @@ void X4Processor::getStateInformation (juce::MemoryBlock& destData)
             me->setAttribute (fx::masterDefs()[k].key, (double) mst[k].load());
     }
     auto* be = xml.createNewChildElement ("Buses");
-    for (int b = 0; b < kBuses; ++b)
+    for (int b = 0; b <= kBuses; ++b)
     {
         auto& bus = buses[b];
         auto* e = be->createNewChildElement ("Bus");
@@ -2205,6 +2275,7 @@ void X4Processor::getStateInformation (juce::MemoryBlock& destData)
         {
             auto& sl = bus.slot[s];
             const juce::String q = "s" + juce::String (s);
+            e->setAttribute (q + "on", (int) bus.on[s].load());
             e->setAttribute (q + "type", sl.type.load());
             e->setAttribute (q + "mode", sl.mode.load());
             e->setAttribute (q + "mix", (double) sl.mix.load());
@@ -2249,7 +2320,7 @@ void X4Processor::setStateInformation (const void* data, int sizeInBytes)
         for (auto* e : be->getChildWithTagNameIterator ("Bus"))
         {
             const int b = e->getIntAttribute ("i", -1);
-            if (b < 0 || b >= kBuses)
+            if (b < 0 || b > kBuses)
                 continue;
             auto& bus = buses[b];
             bus.ret = (float) e->getDoubleAttribute ("ret", 0.8);
@@ -2268,7 +2339,8 @@ void X4Processor::setStateInformation (const void* data, int sizeInBytes)
                 const int type = juce::jlimit (0, fx::NumTypes - 1, e->getIntAttribute (q + "type", 0));
                 for (int k = 0; k < fx::kMaxParams; ++k)
                     sl.p[k] = (float) e->getDoubleAttribute (q + "p" + juce::String (k), 0.0);
-                sl.mode = juce::jlimit (0, 3, e->getIntAttribute (q + "mode", 0));
+                sl.mode = juce::jlimit (0, 9, e->getIntAttribute (q + "mode", 0));
+                bus.on[s] = b == kBuses && e->getIntAttribute (q + "on", 0) != 0;
                 sl.mix = (float) e->getDoubleAttribute (q + "mix", 1.0);
                 sl.type = type;
             }

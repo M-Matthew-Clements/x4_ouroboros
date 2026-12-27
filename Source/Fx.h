@@ -69,7 +69,7 @@ struct Def
 inline const Def& def (int type)
 {
     static const Def none { "- none -", "", 0, {} };
-    static const Def delay { "Delay", "Stereo|Ping-pong|Dual head|Tape|BBD|12-bit", 15, {
+    static const Def delay { "Delay", "Stereo|Ping-pong|Dual head|Tape|BBD|12-bit", 16, {
         { "sync",  "Sync",             0.0f,   12.0f,  0.0f,   false, "",   "Free|1/1|1/2|1/4 dotted|1/4|1/4 triplet|1/8 dotted|1/8|1/8 triplet|1/16 dotted|1/16|1/16 triplet|1/32" },
         { "time",  "Time (free)",      8.0f,   3000.0f, 350.0f, true, "ms", nullptr },
         { "ratio", "Ratio R:L / head 2", 0.0f, 6.0f,   0.0f,   false, "",   "1 : 1|3 : 4|2 : 3|1 : 2|3 : 2|4 : 3|2 : 1" },
@@ -84,7 +84,8 @@ inline const Def& def (int type)
         { "shape", "Mod shape",        0.0f,   2.0f,   0.0f,   false, "",   "Sine|Triangle|Smooth random" },
         { "fmod",  "Filter mod",       0.0f,   1.0f,   0.0f,   false, "%",  nullptr },
         { "glide", "Time glide",       5.0f,   600.0f, 40.0f,  true,  "ms", nullptr },
-        { "hold",  "Hold",             0.0f,   1.0f,   0.0f,   false, "",   "Off|Freeze" } } };
+        { "hold",  "Hold",             0.0f,   1.0f,   0.0f,   false, "",   "Off|Freeze" },
+        { "grit",  "Grit (12-bit mode)",   0.0f,   1.0f,   0.35f,  false, "%",   nullptr } } };
     static const Def reverb { "Reverb", "Plate|Hall|Room|Bloom|Non-linear|Primitive|Chorus", 13, {
         { "pre",    "Pre-delay",       0.0f,    500.0f,  20.0f,   false, "ms", nullptr },
         { "decay",  "Decay",           0.2f,    30.0f,   2.4f,    true,  "s",  nullptr },
@@ -270,7 +271,7 @@ struct Rng
 // Modes: 0 stereo, 1 ping-pong, 2 dual head,
 //   3 tape : wow + flutter on the delay time, a duller loop that loses highs on every repeat, tape-style saturation, hiss
 //   4 BBD  : bucket-brigade line: bandwidth follows the clock, so longer delays are darker (4-pole filtering in and out), input headroom, hiss
-//   5 12-bit: BIM-style converter delay: 12-bit words, fixed memory so the sample rate falls as the delay gets longer (aliasing grit)
+//   5 12-bit: BIM-style converter delay: 12-bit words (Grit lowers it towards ~7 bits, adds converter noise and a lower sample rate), fixed memory so the sample rate falls as the delay gets longer (aliasing grit)
 class DelayFx
 {
 public:
@@ -329,6 +330,8 @@ public:
         const float fmod = p[12];
         const float glideMs = p[13];
         const bool hold = p[14] > 0.5f;
+        const float grit = std::max (0.0f, std::min (1.0f, p[15]));
+        const float lvls = 2048.0f * std::pow (2.0f, -4.5f * grit);       // 12-bit at 0, about 7.5-bit at 1
 
         double baseSec = sync > 0 ? (double) beats[sync] * 60.0 / std::max (20.0, bpm) : (double) timeMs * 0.001;
         baseSec = std::max (0.008, std::min (3.0, baseSec));
@@ -377,8 +380,8 @@ public:
                     if (mode == 4)
                         bwHz = std::min (std::max (4096.0f / (2.0f * secs) * 0.34f, 1400.0f), 11000.0f);   // clock = stages / (2 * delay); bandwidth ~ a third of it
                     else
-                        bwHz = std::min (0.45f * (float) sr, 0.62f * std::min ((float) sr, 8192.0f / secs));        // loose converter filters: images and aliasing leak through
-                    rEff = std::min ((float) sr, 8192.0f / secs);                                                    // fixed 8192-word memory -> sample rate falls from ~170 ms
+                        bwHz = std::min (0.45f * (float) sr, 0.62f * std::min ((float) sr * (1.0f - 0.75f * grit), 8192.0f / secs));        // loose converter filters: images and aliasing leak through
+                    rEff = std::min ((float) sr * (1.0f - 0.75f * grit), 8192.0f / secs);                                                    // fixed 8192-word memory -> sample rate falls from ~170 ms
                     for (int c = 0; c < 2; ++c)
                     {
                         bIn[c].setup (bwHz, 0.707f, sr);
@@ -484,7 +487,7 @@ public:
                         if (holdAcc[c] >= 1.0)
                         {
                             holdAcc[c] -= 1.0;
-                            held[c] = std::floor (std::max (-1.0f, std::min (0.9995f, *src[c])) * 2048.0f + 0.5f) * (1.0f / 2048.0f);
+                            held[c] = std::floor (std::max (-1.0f, std::min (0.9995f, *src[c] + grit * rng.next() * (1.0f / lvls))) * lvls + 0.5f) * (1.0f / lvls);
                         }
                         *src[c] = held[c];
                     }
