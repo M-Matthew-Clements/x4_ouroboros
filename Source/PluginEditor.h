@@ -331,6 +331,7 @@ private:
     std::unique_ptr<juce::FileChooser> projChooser;
     juce::File projFile;
     juce::String shownProject;
+    juce::uint32 lastAutosaveMs = 0;
     void projectMenu();
     // resample controls (stage 5a)
     juce::TextButton recBtn { "REC" };

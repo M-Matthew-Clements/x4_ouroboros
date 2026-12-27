@@ -231,3 +231,11 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - **Projects** (PROJECT button, header row 2): New / Open / Save / Save as. File = `.x4proj` (the plugin state XML, sample paths stored, samples reloaded on open). Default folder `Documents/x4_ouroboros/projects`. `newProject()` stops the transport, clears samples, resets tracks, scenes, buses (Delay on A, Reverb on B), master and host parameters. Project name shows under the title.
 - **FX presets**: "Presets" button on every effect slot header. Menu lists `Documents/x4_ouroboros/presets/<Effect>/*.x4fx` for the slot's current effect, plus "Save current settings as..." and "Open the presets folder". A preset stores effect, mode, mix, all params; loading switches the effect type if different.
 - Tests: pan hard-left, project round-trip (scene params, bus slot, sample), newProject reset, preset save/load. Harness and fxtest3-6 ALL OK.
+
+## Stage 6c - project robustness
+- **Portable copy**: PROJECT > "Save portable copy (with samples)..." copies every sample into `<project name> samples/` beside the `.x4proj` and stores relative paths. Move/zip the project file and that folder together.
+- **Sample lookup on open**: relative to the project, else stored absolute path, else by file name beside the project or in `<name> samples/`. Anything not found is listed in the status line ("MISSING n samples: ...") and that scene opens empty with its settings kept.
+- **Recent projects**: submenu (last 8, `Documents/x4_ouroboros/recent.txt`).
+- **Autosave**: every 90 s, only if the state changed, to `Documents/x4_ouroboros/autosave.x4proj`. PROJECT > "Restore autosave (time)" loads it (shows as "autosave (unsaved)"; use Save as to keep it).
+- Tests: portable copy + folder move + reload, missing-sample report, autosave (written once, quiet when unchanged), recents. All OK.
+- Still parked: master inserts (`kShowInserts`); ideas: insert-role effects (tape saturator, DJ filter, tape stop), factory presets.

@@ -576,17 +576,84 @@ bool X4Processor::loadPreset (int b, int s, const juce::File& f)
     return true;
 }
 
-bool X4Processor::saveProjectTo (const juce::File& f)
+juce::File X4Processor::appFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("x4_ouroboros");
+}
+
+juce::StringArray X4Processor::recentProjects() const
+{
+    juce::StringArray all, out;
+    all.addLines (appFolder().getChildFile ("recent.txt").loadFileAsString());
+    for (auto& s : all)
+        if (s.isNotEmpty() && juce::File (s).existsAsFile())
+            out.add (s);
+    return out;
+}
+
+void X4Processor::addRecentProject (const juce::File& f)
+{
+    if (f.getFileName() == "autosave.x4proj")
+        return;
+    auto list = recentProjects();
+    list.removeString (f.getFullPathName());
+    list.insert (0, f.getFullPathName());
+    while (list.size() > 8)
+        list.remove (list.size() - 1);
+    appFolder().createDirectory();
+    appFolder().getChildFile ("recent.txt").replaceWithText (list.joinIntoString ("\n"));
+}
+
+void X4Processor::autosaveIfChanged()
+{
+    juce::MemoryBlock mb;
+    getStateInformation (mb);
+    if (mb.getSize() == lastAutosave.getSize() && std::memcmp (mb.getData(), lastAutosave.getData(), mb.getSize()) == 0)
+        return;
+    if (auto xml = getXmlFromBinary (mb.getData(), (int) mb.getSize()))
+    {
+        appFolder().createDirectory();
+        if (xml->writeTo (appFolder().getChildFile ("autosave.x4proj")))
+            lastAutosave = mb;
+    }
+}
+
+// collectSamples: copy every sample into "<project name> samples" next to the project file and store relative paths,
+// so the folder can be moved to another machine.
+bool X4Processor::saveProjectTo (const juce::File& f, bool collectSamples)
 {
     juce::MemoryBlock mb;
     getStateInformation (mb);
     auto xml = getXmlFromBinary (mb.getData(), (int) mb.getSize());
     if (xml == nullptr)
         return false;
+    int copied = 0, failed = 0;
+    if (collectSamples)
+    {
+        const auto dir = f.getParentDirectory().getChildFile (f.getFileNameWithoutExtension() + " samples");
+        dir.createDirectory();
+        for (auto* te : xml->getChildWithTagNameIterator ("Track"))
+            for (auto* se : te->getChildWithTagNameIterator ("Scene"))
+            {
+                const juce::File src (se->getStringAttribute ("path"));
+                if (! src.existsAsFile())
+                    continue;
+                auto dst = dir.getChildFile (src.getFileName());
+                if (dst.existsAsFile() && dst.getSize() != src.getSize())
+                    dst = dir.getChildFile ("t" + juce::String (te->getIntAttribute ("i") + 1) + "s" + juce::String (se->getIntAttribute ("k") + 1) + "_" + src.getFileName());
+                const bool ok = dst == src || (dst.existsAsFile() && dst.getSize() == src.getSize()) || src.copyFileTo (dst);
+                if (ok) { se->setAttribute ("path", dir.getFileName() + "/" + dst.getFileName()); ++copied; }
+                else ++failed;
+            }
+    }
     const bool ok = xml->writeTo (f);
     if (ok)
+    {
         projectName = f.getFileNameWithoutExtension();
-    statusMessage = ok ? "Saved project " + f.getFileName() : "Could not write " + f.getFullPathName();
+        addRecentProject (f);
+    }
+    statusMessage = ! ok ? "Could not write " + f.getFullPathName()
+                         : "Saved project " + f.getFileName() + (collectSamples ? " with " + juce::String (copied) + " samples copied" + (failed ? " (" + juce::String (failed) + " could not be copied)" : "") : "");
     return ok;
 }
 
@@ -598,12 +665,42 @@ bool X4Processor::loadProjectFrom (const juce::File& f)
         statusMessage = "That is not an x4 ouroboros project file";
         return false;
     }
+    // resolve sample paths: relative to the project, else the stored absolute path, else by file name next to the project
+    const auto dir = f.getParentDirectory();
+    juce::StringArray missing;
+    for (auto* te : xml->getChildWithTagNameIterator ("Track"))
+        for (auto* se : te->getChildWithTagNameIterator ("Scene"))
+        {
+            const auto stored = se->getStringAttribute ("path");
+            if (stored.isEmpty())
+                continue;
+            juce::File found;
+            if (! juce::File::isAbsolutePath (stored) && dir.getChildFile (stored).existsAsFile())
+                found = dir.getChildFile (stored);
+            else if (juce::File::isAbsolutePath (stored) && juce::File (stored).existsAsFile())
+                found = juce::File (stored);
+            else
+            {
+                const auto name = juce::File (stored.replaceCharacter ('\\', '/')).getFileName();
+                for (auto cand : { dir.getChildFile (name), dir.getChildFile (f.getFileNameWithoutExtension() + " samples").getChildFile (name) })
+                    if (cand.existsAsFile()) { found = cand; break; }
+            }
+            if (found != juce::File())
+                se->setAttribute ("path", found.getFullPathName());
+            else
+            {
+                missing.add (juce::File (stored.replaceCharacter ('\\', '/')).getFileName());
+                se->setAttribute ("path", "");
+            }
+        }
     newProject();
     juce::MemoryBlock mb;
     copyXmlToBinary (*xml, mb);
     setStateInformation (mb.getData(), (int) mb.getSize());
     projectName = f.getFileNameWithoutExtension();
-    statusMessage = "Opened project " + f.getFileName() + " (samples load in the background)";
+    addRecentProject (f);
+    statusMessage = "Opened project " + f.getFileName() + (missing.isEmpty() ? " (samples load in the background)"
+        : ". MISSING " + juce::String (missing.size()) + " sample" + (missing.size() > 1 ? "s" : "") + ": " + missing.joinIntoString (", ", 0, 3) + (missing.size() > 3 ? ", ..." : ""));
     return true;
 }
 

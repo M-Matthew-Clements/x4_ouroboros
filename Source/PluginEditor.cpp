@@ -1888,27 +1888,38 @@ void X4Editor::projectMenu()
     m.addItem (2, "Open project...");
     m.addItem (3, projFile != juce::File() ? "Save  (" + projFile.getFileName() + ")" : juce::String ("Save"));
     m.addItem (4, "Save project as...");
+    m.addItem (6, "Save portable copy (with samples)...");
+    m.addSeparator();
+    const auto recent = proc.recentProjects();
+    juce::PopupMenu rm;
+    for (int i = 0; i < recent.size(); ++i)
+        rm.addItem (200 + i, juce::File (recent[i]).getFileNameWithoutExtension());
+    if (recent.isEmpty())
+        rm.addItem (1000, "(none yet)", false);
+    m.addSubMenu ("Recent projects", rm);
+    const auto autosave = X4Processor::appFolder().getChildFile ("autosave.x4proj");
+    m.addItem (7, autosave.existsAsFile() ? "Restore autosave (" + autosave.getLastModificationTime().formatted ("%d %b %H:%M") + ")" : juce::String ("Restore autosave"), autosave.existsAsFile());
     m.addSeparator();
     m.addItem (5, "Open the projects folder");
     juce::Component::SafePointer<X4Editor> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (projBtn), [safe] (int r)
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (projBtn), [safe, recent, autosave] (int r)
     {
         if (safe == nullptr || r == 0)
             return;
         auto& ed = *safe;
         auto folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("x4_ouroboros").getChildFile ("projects");
         folder.createDirectory();
-        auto saveAs = [safe, folder]
+        auto saveAs = [safe, folder] (bool collect)
         {
-            safe->projChooser = std::make_unique<juce::FileChooser> ("Save project", folder.getChildFile ("my project.x4proj"), "*.x4proj");
+            safe->projChooser = std::make_unique<juce::FileChooser> (collect ? "Save portable copy" : "Save project", folder.getChildFile ("my project.x4proj"), "*.x4proj");
             safe->projChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
-                                            [safe] (const juce::FileChooser& fc)
+                                            [safe, collect] (const juce::FileChooser& fc)
                                             {
                                                 auto f = fc.getResult();
                                                 if (safe == nullptr || f == juce::File())
                                                     return;
                                                 f = f.withFileExtension ("x4proj");
-                                                if (safe->proc.saveProjectTo (f))
+                                                if (safe->proc.saveProjectTo (f, collect))
                                                     safe->projFile = f;
                                             });
         };
@@ -1934,10 +1945,25 @@ void X4Editor::projectMenu()
             if (ed.projFile != juce::File())
                 ed.proc.saveProjectTo (ed.projFile);
             else
-                saveAs();
+                saveAs (false);
         }
         else if (r == 4)
-            saveAs();
+            saveAs (false);
+        else if (r == 6)
+            saveAs (true);
+        else if (r == 7)
+        {
+            if (ed.proc.loadProjectFrom (autosave))
+            {
+                ed.projFile = juce::File();
+                ed.proc.projectName = "autosave (unsaved)";
+            }
+        }
+        else if (r >= 200 && r - 200 < recent.size())
+        {
+            if (ed.proc.loadProjectFrom (juce::File (recent[r - 200])))
+                ed.projFile = juce::File (recent[r - 200]);
+        }
         else if (r == 5)
             folder.startAsProcess();
     });
@@ -1959,6 +1985,11 @@ void X4Editor::timerCallback()
 {
     proc.pollLearn();
     proc.pollResample();
+    if (juce::Time::getMillisecondCounter() - lastAutosaveMs > 90000u)
+    {
+        lastAutosaveMs = juce::Time::getMillisecondCounter();
+        proc.autosaveIfChanged();
+    }
     if (shownProject != proc.projectName)
     {
         shownProject = proc.projectName;

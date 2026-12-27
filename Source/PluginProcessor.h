@@ -179,8 +179,13 @@ public:
     void trimScene (int t, int k);
     // ---- projects ----
     void newProject();                         // everything back to defaults (transport stopped, all scenes cleared)
-    bool saveProjectTo (const juce::File&);
+    bool saveProjectTo (const juce::File&, bool collectSamples = false);
     bool loadProjectFrom (const juce::File&);
+    juce::StringArray recentProjects() const;              // newest first, only files that still exist
+    void addRecentProject (const juce::File&);
+    void autosaveIfChanged();                              // quietly writes Documents/x4_ouroboros/autosave.x4proj when the state changed
+    juce::MemoryBlock lastAutosave;
+    static juce::File appFolder();                         // Documents/x4_ouroboros
     juce::String projectName;                  // message thread only; shown in the UI
     // ---- effect presets (one slot: type, mode, mix and all parameters) ----
     static juce::File presetFolder (int type);             // Documents/x4_ouroboros/presets/<effect name>
