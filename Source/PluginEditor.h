@@ -15,6 +15,9 @@ struct X4LookAndFeel : public juce::LookAndFeel_V4
     }
 };
 
+// Master inserts are built (see FxPage / X4Processor::renderInserts) but parked: set to true to show the INSERTS tab again.
+static constexpr bool kShowInserts = false;
+
 // A two-item combo box (Off / On, Off / Freeze ...) that behaves and looks like a toggle button: one tap flips it.
 // Combos with more items behave as usual, so it can be used anywhere a ComboBox is.
 class ToggleCombo : public juce::ComboBox
@@ -100,7 +103,8 @@ private:
     X4Processor& proc;
     const int t;
 
-    juce::Label title, volLabel;
+    juce::Label title, volLabel, panLabel;
+    juce::Slider pan;                    // pan of the scene being edited (stored per scene)
     juce::ToggleButton longBtn { "LONG" }, muteBtn { "Mute" };
     juce::TextButton scene[kScenes], loadBtn { "Load" }, clearBtn { "Clear" }, copyBtn { "Copy" },
         pasteBtn { "Paste" }, playBtn { "PLAY" };
@@ -238,12 +242,14 @@ private:
     {
         juce::Label title;
         juce::ComboBox type, mode;
+        juce::TextButton preset { "Presets" };
         ToggleCombo sel[fx::kMaxParams];
         Knob mix, par[fx::kMaxParams];
         int shownType = -1, shownBus = -1;
     };
     void setupKnob (Knob&, const juce::String& name, double lo, double hi, std::function<void (float)>);
     void rebuild (int s);
+    void presetMenu (int s);
     void layoutSlot (int s, juce::Rectangle<int> area);
 
     X4Processor& proc;
@@ -321,6 +327,11 @@ private:
     juce::Label bpmLabel, masterLabel, cpuLabel, statusLabel, hostLabel;
     juce::TextButton syncBtn { "HOST SYNC" };
     MemMeter mem;
+    juce::TextButton projBtn { "PROJECT" };
+    std::unique_ptr<juce::FileChooser> projChooser;
+    juce::File projFile;
+    juce::String shownProject;
+    void projectMenu();
     // resample controls (stage 5a)
     juce::TextButton recBtn { "REC" };
     juce::ComboBox recBars, recDest;

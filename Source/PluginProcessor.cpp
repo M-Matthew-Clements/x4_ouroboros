@@ -477,6 +477,136 @@ void X4Processor::clearScene (int t, int k)
     sc.path = {};
 }
 
+void X4Processor::newProject()
+{
+    running = false;
+    for (int t = 0; t < kTracks; ++t)
+    {
+        auto& tr = tracks[t];
+        tr.armed = false;
+        tr.mute = false;
+        tr.longTrack = false;
+        tr.volume = 0.8f;
+        tr.pend = -1;
+        tr.cur = 0;
+        for (int k = 0; k < kScenes; ++k)
+        {
+            clearScene (t, k);
+            Scene fresh;
+            tr.scenes[k].copyParamsFrom (fresh);
+        }
+    }
+    for (int b = 0; b <= kBuses; ++b)
+    {
+        auto& bus = buses[b];
+        bus.ret = 0.8f;
+        bus.lim = 0.0f;
+        bus.scKey = -1;
+        bus.scMode = 0;
+        bus.scTh = 0.35f; bus.scAm = 0.8f; bus.scAt = 0.1f; bus.scRl = 0.35f; bus.scHd = 0.0f;
+        for (int s = 0; s < 2; ++s)
+        {
+            setFxType (b, s, 0);
+            bus.on[s] = false;
+            bus.hit[s] = false;
+        }
+    }
+    setFxType (0, 0, fx::Delay);
+    setFxType (1, 0, fx::Reverb);
+    for (int k = 0; k < fx::kMasterParams; ++k)
+        mst[k] = fx::masterDefs()[k].def;
+    for (auto* p : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+            rp->setValueNotifyingHost (rp->getDefaultValue());
+    projectName = {};
+}
+
+juce::File X4Processor::presetFolder (int type)
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("x4_ouroboros").getChildFile ("presets")
+        .getChildFile (juce::String (fx::def (type).name).removeCharacters ("\\/:*?\"<>|"));
+}
+
+bool X4Processor::savePreset (int b, int s, const juce::String& rawName)
+{
+    auto& sl = buses[b].slot[s];
+    const int type = sl.type.load();
+    const juce::String name = rawName.removeCharacters ("\\/:*?\"<>|").trim();
+    if (type == fx::None || name.isEmpty())
+        return false;
+    auto dir = presetFolder (type);
+    dir.createDirectory();
+    juce::XmlElement e ("X4Preset");
+    e.setAttribute ("effect", fx::def (type).name);
+    e.setAttribute ("mode", sl.mode.load());
+    e.setAttribute ("mix", (double) sl.mix.load());
+    for (int k = 0; k < fx::kMaxParams; ++k)
+        e.setAttribute ("p" + juce::String (k), (double) sl.p[k].load());
+    const bool ok = e.writeTo (dir.getChildFile (name + ".x4fx"));
+    statusMessage = ok ? "Saved preset " + name : "Could not save the preset";
+    return ok;
+}
+
+bool X4Processor::loadPreset (int b, int s, const juce::File& f)
+{
+    auto xml = juce::XmlDocument::parse (f);
+    if (xml == nullptr || ! xml->hasTagName ("X4Preset"))
+    {
+        statusMessage = "Not an effect preset";
+        return false;
+    }
+    int type = -1;
+    for (int t = 1; t < fx::NumTypes; ++t)
+        if (xml->getStringAttribute ("effect") == juce::String (fx::def (t).name))
+            type = t;
+    if (type < 0)
+    {
+        statusMessage = "Unknown effect in preset";
+        return false;
+    }
+    auto& sl = buses[b].slot[s];
+    if (sl.type.load() != type)
+        setFxType (b, s, type);
+    const auto& d = fx::def (type);
+    for (int k = 0; k < d.numParams; ++k)
+        sl.p[k] = juce::jlimit (d.p[k].lo, d.p[k].hi, (float) xml->getDoubleAttribute ("p" + juce::String (k), d.p[k].def));
+    sl.mode = juce::jlimit (0, 9, xml->getIntAttribute ("mode", 0));
+    sl.mix = juce::jlimit (0.0f, 1.0f, (float) xml->getDoubleAttribute ("mix", 1.0));
+    statusMessage = "Loaded preset " + f.getFileNameWithoutExtension();
+    return true;
+}
+
+bool X4Processor::saveProjectTo (const juce::File& f)
+{
+    juce::MemoryBlock mb;
+    getStateInformation (mb);
+    auto xml = getXmlFromBinary (mb.getData(), (int) mb.getSize());
+    if (xml == nullptr)
+        return false;
+    const bool ok = xml->writeTo (f);
+    if (ok)
+        projectName = f.getFileNameWithoutExtension();
+    statusMessage = ok ? "Saved project " + f.getFileName() : "Could not write " + f.getFullPathName();
+    return ok;
+}
+
+bool X4Processor::loadProjectFrom (const juce::File& f)
+{
+    auto xml = juce::XmlDocument::parse (f);
+    if (xml == nullptr || ! xml->hasTagName ("X4State"))
+    {
+        statusMessage = "That is not an x4 ouroboros project file";
+        return false;
+    }
+    newProject();
+    juce::MemoryBlock mb;
+    copyXmlToBinary (*xml, mb);
+    setStateInformation (mb.getData(), (int) mb.getSize());
+    projectName = f.getFileNameWithoutExtension();
+    statusMessage = "Opened project " + f.getFileName() + " (samples load in the background)";
+    return true;
+}
+
 void X4Processor::trimScene (int t, int k)
 {
     auto& sc = tracks[t].scenes[k];
@@ -1345,14 +1475,23 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
         float sendNow[kBuses];
         for (int b = 0; b < kBuses; ++b)
             sendNow[b] = sc.send[b].load();
-        if (v.lfoOn && sc.ltgt.load() >= 3)
+        if (v.lfoOn && sc.ltgt.load() >= 3 && sc.ltgt.load() <= 6)
         {
             const int b = juce::jlimit (0, kBuses - 1, sc.ltgt.load() - 3);
             sendNow[b] = juce::jlimit (0.0f, 1.0f, sendNow[b] + v.lfoEnd * v.lfoAmt * 0.5f);
         }
 
+        float panNow = sc.pan.load();
+        if (v.lfoOn && sc.ltgt.load() == 7)
+            panNow += v.lfoEnd * juce::jmin (1.0f, v.lfoAmt);
+        panNow = juce::jlimit (-1.0f, 1.0f, panNow);
+        const float pgL = panNow > 0.0f ? std::cos (panNow * juce::MathConstants<float>::halfPi) : 1.0f;
+        const float pgR = panNow < 0.0f ? std::cos (-panNow * juce::MathConstants<float>::halfPi) : 1.0f;
+
         if (! live[t])
         {
+            v.panGL = pgL;
+            v.panGR = pgR;
             v.scGain += (target - v.scGain) * juce::jmin (1.0f, coef * (float) n);
             for (int b = 0; b < kBuses; ++b)
                 v.sendLast[b] = sendNow[b];
@@ -1364,7 +1503,8 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
             for (int i = 0; i < n; ++i)
             {
                 v.scGain += (target - v.scGain) * coef;
-                const float a = o0[i] * v.scGain, b = o1[i] * v.scGain;
+                const float fp = (float) (i + 1) / (float) n;
+                const float a = o0[i] * v.scGain * (v.panGL + (pgL - v.panGL) * fp), b = o1[i] * v.scGain * (v.panGR + (pgR - v.panGR) * fp);
                 L[i] += a;
                 R[i] += b;
                 const float fr = (float) (i + 1) / (float) n;
@@ -1380,6 +1520,8 @@ void X4Processor::renderChunk (float* L, float* R, int n, double barLen)
             }
             for (int b = 0; b < kBuses; ++b)
                 v.sendLast[b] = sendNow[b];
+            v.panGL = pgL;
+            v.panGR = pgR;
         }
         tr.scReduction = v.scGain;
     }
@@ -2233,6 +2375,7 @@ void X4Processor::getStateInformation (juce::MemoryBlock& destData)
             se->setAttribute ("fenv", (double) sc.fenv.load());
             se->setAttribute ("fdec", (double) sc.fdec.load());
             se->setAttribute ("rev", (int) sc.rev.load());
+            se->setAttribute ("pan", (double) sc.pan.load());
             se->setAttribute ("ltgt", sc.ltgt.load());
             se->setAttribute ("lshape", sc.lshape.load());
             se->setAttribute ("lsync", sc.lsync.load());
@@ -2394,7 +2537,8 @@ void X4Processor::setStateInformation (const void* data, int sizeInBytes)
             sc.fenv = (float) se->getDoubleAttribute ("fenv", 0.0);
             sc.fdec = (float) se->getDoubleAttribute ("fdec", 0.3);
             sc.rev = se->getIntAttribute ("rev", 0) != 0;
-            sc.ltgt = juce::jlimit (0, 6, se->getIntAttribute ("ltgt", 0));
+            sc.pan = juce::jlimit (-1.0f, 1.0f, (float) se->getDoubleAttribute ("pan", 0.0));
+            sc.ltgt = juce::jlimit (0, 7, se->getIntAttribute ("ltgt", 0));
             sc.lshape = juce::jlimit (0, 5, se->getIntAttribute ("lshape", 0));
             sc.lsync = juce::jlimit (0, 7, se->getIntAttribute ("lsync", 0));
             sc.lrange = juce::jlimit (0, 2, se->getIntAttribute ("lrange", 1));

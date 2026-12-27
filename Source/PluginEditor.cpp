@@ -58,7 +58,7 @@ TrackStrip::TrackStrip (X4Processor& p, int idx) : proc (p), t (idx)
     addMouseListener (this, true);
 
     for (auto* c : std::initializer_list<juce::Component*> { &title, &longBtn, &muteBtn, &loadBtn, &clearBtn, &copyBtn, &pasteBtn,
-                                                              &playBtn, &vol, &volLabel })
+                                                              &playBtn, &vol, &volLabel, &pan, &panLabel })
         addAndMakeVisible (*c);
     for (auto& s : scene)
         addAndMakeVisible (s);
@@ -68,6 +68,26 @@ TrackStrip::TrackStrip (X4Processor& p, int idx) : proc (p), t (idx)
     vol.setRange (0.0, 1.2, 0.01);
     vol.setDoubleClickReturnValue (true, 0.8);
     vol.setTextBoxStyle (juce::Slider::TextBoxRight, false, 48, 26);
+
+    panLabel.setText ("Pan", juce::dontSendNotification);
+    pan.setSliderStyle (juce::Slider::LinearHorizontal);
+    pan.setRange (-1.0, 1.0, 0.01);
+    pan.setDoubleClickReturnValue (true, 0.0);
+    pan.setTextBoxStyle (juce::Slider::TextBoxRight, false, 48, 26);
+    pan.textFromValueFunction = [] (double v)
+    {
+        const int pc = juce::roundToInt (std::abs (v) * 100.0);
+        return pc == 0 ? juce::String ("C") : juce::String (v < 0 ? "L" : "R") + juce::String (pc);
+    };
+    pan.valueFromTextFunction = [] (const juce::String& s)
+    {
+        const auto u = s.trim().toUpperCase();
+        if (u.startsWithChar ('L')) return -u.substring (1).getDoubleValue() / 100.0;
+        if (u.startsWithChar ('R')) return u.substring (1).getDoubleValue() / 100.0;
+        return 0.0;
+    };
+    pan.updateText();
+    pan.onValueChange = [this] { proc.tracks[t].scenes[proc.targetScene (t)].pan = (float) pan.getValue(); };
 
     for (int k = 0; k < kScenes; ++k)
         scene[k].onClick = [this, k] { proc.pickScene (t, k); };
@@ -141,7 +161,11 @@ void TrackStrip::resized()
     muteBtn.setBounds (bot.removeFromLeft (72));
     bot.removeFromLeft (8);
     volLabel.setBounds (bot.removeFromLeft (34));
-    vol.setBounds (bot);
+    const int volW = bot.getWidth() * 11 / 20;
+    vol.setBounds (bot.removeFromLeft (volW));
+    bot.removeFromLeft (10);
+    panLabel.setBounds (bot.removeFromLeft (34));
+    pan.setBounds (bot);
 }
 
 void TrackStrip::refresh()
@@ -182,6 +206,11 @@ void TrackStrip::refresh()
     setToggle (muteBtn, tr.mute.load());
     if ((float) vol.getValue() != tr.volume.load())
         vol.setValue (tr.volume.load(), juce::dontSendNotification);
+    {
+        const float pv = tr.scenes[proc.targetScene (t)].pan.load();
+        if (! pan.isMouseButtonDown() && std::abs ((float) pan.getValue() - pv) > 0.001f)
+            pan.setValue (pv, juce::dontSendNotification);
+    }
 
     const float np = tr.progress.load();
     const bool wasActive = activeShown;
@@ -512,10 +541,10 @@ TrackEditor::TrackEditor (X4Processor& p) : proc (p), wave (p), envView (p), lfo
 
     // ---- LFO page ----
     {
-        static const char* tg[7] = { "Target: Filter", "Target: Volume", "Target: Pitch", "Target: Send A", "Target: Send B", "Target: Send C", "Target: Send D" };
+        static const char* tg[8] = { "Target: Filter", "Target: Volume", "Target: Pitch", "Target: Send A", "Target: Send B", "Target: Send C", "Target: Send D", "Target: Pan" };
         static const char* sh[6] = { "Shape: Sine", "Shape: Triangle", "Shape: Square", "Shape: Saw", "Shape: Smooth random", "Shape: Sample & hold" };
         static const char* sy[8] = { "Rate: Free (Hz)", "Rate: 4 bars", "Rate: 2 bars", "Rate: 1 bar", "Rate: 1/2 bar", "Rate: 1/4 bar", "Rate: 1/8 bar", "Rate: 1/16 bar" };
-        for (int i = 0; i < 7; ++i) lTgtBox.addItem (tg[i], i + 1);
+        for (int i = 0; i < 8; ++i) lTgtBox.addItem (tg[i], i + 1);
         for (int i = 0; i < 6; ++i) lShapeBox.addItem (sh[i], i + 1);
         for (int i = 0; i < 8; ++i) lSyncBox.addItem (sy[i], i + 1);
         lTgtBox.onChange = [this] { S().ltgt = lTgtBox.getSelectedId() - 1; };
@@ -960,8 +989,9 @@ void LfoView::paint (juce::Graphics& g)
     else if (tgt == 0)       { big = juce::String (v * depth * 3.0f, 2) + " oct"; small = "filter cutoff offset"; }
     else if (tgt == 1)       { big = juce::String (juce::roundToInt (100.0f * (1.0f - depth * 0.5f * (1.0f - v)))) + " %"; small = "volume"; }
     else if (tgt == 2)       { big = juce::String (v * depth * depth * 12.0f, 2) + " st"; small = "pitch offset"; }
+    else if (tgt == 7)       { const float pn = v * std::min (1.0f, depth); big = pn == 0.0f ? juce::String ("C") : (pn < 0 ? "L " : "R ") + juce::String (juce::roundToInt (std::abs (pn) * 100.0f)) + " %"; small = "pan offset"; }
     else                     { big = juce::String (v * depth * 0.5f, 2); small = "send " + juce::String::charToString ((juce::juce_wchar) ('A' + tgt - 3)) + " offset"; }
-    if (live && v * depth > 0.0f && tgt != 1)
+    if (live && v * depth > 0.0f && tgt != 1 && tgt != 7)
         big = "+" + big;
     auto area = b.reduced (10.0f, 8.0f);
     auto top = area.removeFromTop (38.0f);
@@ -1019,6 +1049,8 @@ FxPage::FxPage (X4Processor& p) : proc (p)
         busBtn[b].setClickingTogglesState (false);
         busBtn[b].onClick = [this, b] { bus = b; };
         addAndMakeVisible (busBtn[b]);
+        if (b == kBuses && ! kShowInserts)
+            busBtn[b].setVisible (false);
     }
     setupKnob (ret, "Return", 0.0, 1.2, [this] (float v) { proc.buses[bus].ret = v; });
     setupKnob (lim, "Limiter", 0.0, 1.0, [this] (float v) { proc.buses[bus].lim = v; });
@@ -1047,6 +1079,8 @@ FxPage::FxPage (X4Processor& p) : proc (p)
         u.mode.onChange = [this, s] { proc.buses[bus].slot[s].mode = juce::jmax (0, ui[s].mode.getSelectedId() - 1); };
         addAndMakeVisible (u.type);
         addAndMakeVisible (u.mode);
+        addAndMakeVisible (u.preset);
+        u.preset.onClick = [this, s] { presetMenu (s); };
         onBtn[s].setButtonText ("ON");
         onBtn[s].setClickingTogglesState (true);
         onBtn[s].onClick = [this, s] { proc.buses[kBuses].on[s] = onBtn[s].getToggleState(); };
@@ -1108,6 +1142,55 @@ FxPage::FxPage (X4Processor& p) : proc (p)
     resized();
 }
 
+void FxPage::presetMenu (int s)
+{
+    const int type = proc.buses[bus].slot[s].type.load();
+    if (type == fx::None)
+    {
+        proc.statusMessage = "Pick an effect first, then save a preset";
+        return;
+    }
+    juce::PopupMenu m;
+    m.addSectionHeader (juce::String (fx::def (type).name) + " presets");
+    auto files = X4Processor::presetFolder (type).findChildFiles (juce::File::findFiles, false, "*.x4fx");
+    files.sort();
+    for (int i = 0; i < files.size(); ++i)
+        m.addItem (100 + i, files[i].getFileNameWithoutExtension());
+    if (files.isEmpty())
+        m.addItem (1, "(none saved yet)", false);
+    m.addSeparator();
+    m.addItem (2, "Save current settings as...");
+    m.addItem (3, "Open the presets folder");
+    juce::Component::SafePointer<FxPage> safe (this);
+    const int b = bus;
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (ui[s].preset),
+                     [safe, files, s, b, type] (int r)
+                     {
+                         if (safe == nullptr || r == 0)
+                             return;
+                         auto& pr = safe->proc;
+                         if (r >= 100 && r - 100 < files.size())
+                             pr.loadPreset (b, s, files[r - 100]);
+                         else if (r == 3)
+                         {
+                             X4Processor::presetFolder (type).createDirectory();
+                             X4Processor::presetFolder (type).startAsProcess();
+                         }
+                         else if (r == 2)
+                         {
+                             auto* aw = new juce::AlertWindow ("Save preset", "Name for this " + juce::String (fx::def (type).name) + " preset:", juce::MessageBoxIconType::NoIcon);
+                             aw->addTextEditor ("name", "", "");
+                             aw->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+                             aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+                             aw->enterModalState (true, juce::ModalCallbackFunction::create ([safe, aw, b, s] (int res)
+                                                  {
+                                                      if (res == 1 && safe != nullptr)
+                                                          safe->proc.savePreset (b, s, aw->getTextEditorContents ("name"));
+                                                  }), true);
+                         }
+                     });
+}
+
 void FxPage::setMasterVisible (bool on)
 {
     for (int k = 0; k < fx::kMasterParams; ++k)
@@ -1124,7 +1207,7 @@ void FxPage::setMasterVisible (bool on)
     for (int s = 0; s < 2; ++s)
     {
         auto& u = ui[s];
-        for (auto* w : std::initializer_list<juce::Component*> { &u.title, &u.type, &u.mode, &u.mix.l, &u.mix.s })
+        for (auto* w : std::initializer_list<juce::Component*> { &u.title, &u.type, &u.mode, &u.preset, &u.mix.l, &u.mix.s })
             w->setVisible (! on);
         for (int k = 0; k < fx::kMaxParams; ++k)
         {
@@ -1316,6 +1399,8 @@ void FxPage::layoutSlot (int s, juce::Rectangle<int> area)
         onBtn[s].setBounds (head.removeFromRight (60).reduced (0, 2));
         head.removeFromRight (14);
     }
+    u.preset.setBounds (head.removeFromRight (92).reduced (0, 3));
+    head.removeFromRight (10);
     u.mix.l.setBounds (head.removeFromLeft (44));
     u.mix.s.setBounds (head.removeFromLeft (juce::jmin (330, head.getWidth())));
     r.removeFromTop (4);
@@ -1341,7 +1426,11 @@ void FxPage::resized()
     auto r = getLocalBounds().reduced (10, 8);
     auto top = r.removeFromTop (36);
     for (int b = 0; b <= kBuses + 1; ++b)
+    {
+        if (b == kBuses && ! kShowInserts)
+            continue;
         busBtn[b].setBounds (top.removeFromLeft (b >= kBuses ? 100 : 84).reduced (2, 1));
+    }
     top.removeFromLeft (24);
     ret.l.setBounds (top.removeFromLeft (60));
     ret.s.setBounds (top.removeFromLeft (230));
@@ -1638,6 +1727,8 @@ X4Editor::X4Editor (X4Processor& p) : AudioProcessorEditor (&p), proc (p), midiP
     addAndMakeVisible (statusLabel);
     addAndMakeVisible (mem);
     addAndMakeVisible (midiBtn);
+    addAndMakeVisible (projBtn);
+    projBtn.onClick = [this] { projectMenu(); };
 
     for (int i = 0; i < kTracks; ++i)
     {
@@ -1727,7 +1818,13 @@ void X4Editor::paint (juce::Graphics& g)
     }
     g.setColour (juce::Colours::white);
     g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-    g.drawText ("X4 OUROBOROS", 16, 14, 220, 34, juce::Justification::left);
+    g.drawText ("X4 OUROBOROS", 16, 10, 220, 34, juce::Justification::left);
+    if (proc.projectName.isNotEmpty())
+    {
+        g.setFont (juce::FontOptions (12.0f));
+        g.setColour (juce::Colour (0xff9aa6b2));
+        g.drawText (proc.projectName, 18, 40, 230, 14, juce::Justification::left);
+    }
 }
 
 void X4Editor::resized()
@@ -1758,6 +1855,8 @@ void X4Editor::resized()
     mem.setBounds (second.removeFromLeft (300).reduced (0, 2));
     cpuLabel.setBounds (second.removeFromRight (140));
     midiBtn.setBounds (second.removeFromRight (90).reduced (0, 1));
+    second.removeFromRight (6);
+    projBtn.setBounds (second.removeFromRight (100).reduced (0, 1));
     statusLabel.setBounds (second.reduced (10, 0));
 
     auto third = r.removeFromTop (30);
@@ -1782,6 +1881,68 @@ void X4Editor::resized()
         strips[i]->setBounds (r.removeFromTop (h));
 }
 
+void X4Editor::projectMenu()
+{
+    juce::PopupMenu m;
+    m.addItem (1, "New project");
+    m.addItem (2, "Open project...");
+    m.addItem (3, projFile != juce::File() ? "Save  (" + projFile.getFileName() + ")" : juce::String ("Save"));
+    m.addItem (4, "Save project as...");
+    m.addSeparator();
+    m.addItem (5, "Open the projects folder");
+    juce::Component::SafePointer<X4Editor> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (projBtn), [safe] (int r)
+    {
+        if (safe == nullptr || r == 0)
+            return;
+        auto& ed = *safe;
+        auto folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("x4_ouroboros").getChildFile ("projects");
+        folder.createDirectory();
+        auto saveAs = [safe, folder]
+        {
+            safe->projChooser = std::make_unique<juce::FileChooser> ("Save project", folder.getChildFile ("my project.x4proj"), "*.x4proj");
+            safe->projChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                                            [safe] (const juce::FileChooser& fc)
+                                            {
+                                                auto f = fc.getResult();
+                                                if (safe == nullptr || f == juce::File())
+                                                    return;
+                                                f = f.withFileExtension ("x4proj");
+                                                if (safe->proc.saveProjectTo (f))
+                                                    safe->projFile = f;
+                                            });
+        };
+        if (r == 1)
+        {
+            ed.proc.newProject();
+            ed.projFile = juce::File();
+            ed.proc.statusMessage = "New project";
+        }
+        else if (r == 2)
+        {
+            ed.projChooser = std::make_unique<juce::FileChooser> ("Open project", folder, "*.x4proj");
+            ed.projChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                         [safe] (const juce::FileChooser& fc)
+                                         {
+                                             auto f = fc.getResult();
+                                             if (safe != nullptr && f != juce::File() && safe->proc.loadProjectFrom (f))
+                                                 safe->projFile = f;
+                                         });
+        }
+        else if (r == 3)
+        {
+            if (ed.projFile != juce::File())
+                ed.proc.saveProjectTo (ed.projFile);
+            else
+                saveAs();
+        }
+        else if (r == 4)
+            saveAs();
+        else if (r == 5)
+            folder.startAsProcess();
+    });
+}
+
 void X4Editor::recClicked()
 {
     if (proc.resampleState() != 0)
@@ -1798,6 +1959,11 @@ void X4Editor::timerCallback()
 {
     proc.pollLearn();
     proc.pollResample();
+    if (shownProject != proc.projectName)
+    {
+        shownProject = proc.projectName;
+        repaint (0, 0, 270, 60);
+    }
     {
         const int st = proc.resampleState();
         recBtn.setButtonText (st == 0 ? "REC" : "CANCEL");

@@ -223,3 +223,11 @@ Push to GitHub -> Actions builds on Windows -> download artifact
 - Bug fixed: projects saved with effect modes above 3 (new delay and reverb modes) were clamped to 3 on reload. Limit is now 9.
 - Delay got a 16th parameter, Grit (12-bit mode only): bit depth falls from 12 towards ~7.5, converter noise is added, and the sample rate drops. Default 35 %.
 - Idea list: MIDI-map the HIT buttons to Starry Pad pads, effect presets / project files.
+
+## Stage 6b - panning, projects, FX presets (inserts parked)
+- **Inserts parked**: `kShowInserts = false` in PluginEditor.h hides the INSERTS tab. Engine code (`renderInserts`, bus index `kBuses`) is intact; set true to bring it back.
+- **Pan**: per scene (`Scene::pan`, -1..+1). Balance law: the far side is untouched, the near side is cos-faded (hard left = right channel silent). Applied before the sends, so FX sends follow the pan. Slider on each track strip edits the scene being edited; double-click = centre. Text: C / L30 / R50.
+- **LFO target "Pan"** (ltgt 7): LFO swings pan around the slider position by +-min(1, depth).
+- **Projects** (PROJECT button, header row 2): New / Open / Save / Save as. File = `.x4proj` (the plugin state XML, sample paths stored, samples reloaded on open). Default folder `Documents/x4_ouroboros/projects`. `newProject()` stops the transport, clears samples, resets tracks, scenes, buses (Delay on A, Reverb on B), master and host parameters. Project name shows under the title.
+- **FX presets**: "Presets" button on every effect slot header. Menu lists `Documents/x4_ouroboros/presets/<Effect>/*.x4fx` for the slot's current effect, plus "Save current settings as..." and "Open the presets folder". A preset stores effect, mode, mix, all params; loading switches the effect type if different.
+- Tests: pan hard-left, project round-trip (scene params, bus slot, sample), newProject reset, preset save/load. Harness and fxtest3-6 ALL OK.

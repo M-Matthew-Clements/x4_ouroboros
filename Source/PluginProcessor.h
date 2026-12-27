@@ -52,18 +52,20 @@ struct Scene
     std::atomic<float> scTh { 0.35f }, scAm { 0.8f }, scAt { 0.1f }, scRl { 0.35f }, scHd { 0.0f };
 
     // stage 4c: LFO
-    std::atomic<int> ltgt { 0 };           // 0 filter, 1 volume, 2 pitch, 3..6 send A-D
+    std::atomic<int> ltgt { 0 };           // 0 filter, 1 volume, 2 pitch, 3..6 send A-D, 7 pan
     std::atomic<int> lshape { 0 };         // 0 sine, 1 triangle, 2 square, 3 saw, 4 smooth random, 5 sample & hold
     std::atomic<int> lsync { 0 };          // 0 free (Hz), 1..7 = 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/16 (locked to the bar clock)
     std::atomic<int> lrange { 1 }, ldr { 1 };   // rate range (slow / normal / fast), depth range (low / normal / high)
     std::atomic<float> lrate { 1.0f }, ldepth { 0.0f };
 
+    std::atomic<float> pan { 0.0f };           // -1 left .. +1 right (balance law: the far side is untouched, the near side fades out)
     std::atomic<float> send[kBuses];           // per-scene send levels to buses A-D
     Scene() { for (auto& s : send) s = 0.0f; }
 
     void copyParamsFrom (const Scene& o)
     {
         for (int i = 0; i < kBuses; ++i) send[i] = o.send[i].load();
+        pan = o.pan.load();
         loop = o.loop.load(); stretch = o.stretch.load(); bars = o.bars.load(); pitch = o.pitch.load();
         mode = o.mode.load(); start = o.start.load(); end = o.end.load(); slices = o.slices.load();
         ratioIdx = o.ratioIdx.load(); sync = o.sync.load(); stepMask = o.stepMask.load();
@@ -174,7 +176,16 @@ public:
     int  targetScene (int t) const;            // scene being edited / about to play
     void loadSceneAsync (int t, int k, const juce::File& file, bool guessBars = true);
     void clearScene (int t, int k);
-    void trimScene (int t, int k);             // crop the sample to the start/end region (saved as a new WAV so it reloads)
+    void trimScene (int t, int k);
+    // ---- projects ----
+    void newProject();                         // everything back to defaults (transport stopped, all scenes cleared)
+    bool saveProjectTo (const juce::File&);
+    bool loadProjectFrom (const juce::File&);
+    juce::String projectName;                  // message thread only; shown in the UI
+    // ---- effect presets (one slot: type, mode, mix and all parameters) ----
+    static juce::File presetFolder (int type);             // Documents/x4_ouroboros/presets/<effect name>
+    bool savePreset (int bus, int slot, const juce::String& name);
+    bool loadPreset (int bus, int slot, const juce::File&);             // crop the sample to the start/end region (saved as a new WAV so it reloads)
     void copyScene (int t, int k);
     void pasteScene (int t, int k);
     bool clipboardFilled() const { return clipValid; }
@@ -290,6 +301,7 @@ private:
         float lastVol = 0.0f, lastTranspose = 0.0f, fd = 1.0f;
         float cutSm = 1.0f, fenvLevel = 0.0f, scGain = 1.0f;
         float sendLast[kBuses] = { 0, 0, 0, 0 };
+        float panGL = 1.0f, panGR = 1.0f;       // current pan gains (ramped per chunk)
         bool lfoOn = false;                      // stage 4c LFO state (audio thread)
         double lfoPh = 0.0, lfoInc = 0.0, lfoAdv = 0.0;
         float lfoAmt = 0.0f, lfoSemi = 0.0f, lfoEnd = 0.0f, rndA = 0.0f, rndB = 0.0f;
